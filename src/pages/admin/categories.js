@@ -28,10 +28,15 @@ export async function AdminCategoriesPage() {
       <p class="muted text-sm mt-1" data-summary></p>
     </header>
 
-    <form data-add class="card p-4 flex gap-2 mb-6">
-      <input data-name class="input flex-1" required maxlength="60"
+    <form data-add class="card p-2 pl-4 flex items-center gap-2 mb-6">
+      <input data-name class="input flex-1 border-0 bg-transparent shadow-none focus:ring-0"
+             style="background:transparent; border:none"
+             required maxlength="60"
              placeholder="New category name" autocomplete="off" />
-      <button class="btn btn-primary" type="submit">Add</button>
+      <button class="btn-icon shrink-0" type="submit" title="Add category" aria-label="Add category"
+              style="background:var(--color-primary); color:#fff">
+        ${iconPlus()}
+      </button>
     </form>
 
     <div data-list class="space-y-3"></div>
@@ -83,7 +88,6 @@ export async function AdminCategoriesPage() {
     if (!name) return;
 
     addBtn.disabled = true;
-    addBtn.textContent = 'Adding…';
     try {
       const created = await createCategory(name);
       categories.push({ ...created, productCount: 0 });
@@ -96,7 +100,6 @@ export async function AdminCategoriesPage() {
       showToast(err.message || 'Add failed', { variant: 'error' });
     } finally {
       addBtn.disabled = false;
-      addBtn.textContent = 'Add';
     }
   });
 
@@ -124,9 +127,14 @@ function categoryRow(cat, { onRenamed, onDeleted }) {
         <div class="text-xs muted mt-0.5">${usageLabel(cat.productCount)}</div>
       </div>
       <span data-toggle-slot></span>
-      <div class="flex gap-2 shrink-0">
-        <button data-edit class="btn btn-ghost text-xs">Rename</button>
-        <button data-delete class="btn btn-ghost text-xs" style="color:#b91c1c">Delete</button>
+      <div class="flex items-center gap-1 shrink-0">
+        <button data-edit class="btn-icon" title="Rename" aria-label="Rename ${escapeHtml(cat.name)}">
+          ${iconPencil()}
+        </button>
+        <button data-delete class="btn-icon" title="Delete" aria-label="Delete ${escapeHtml(cat.name)}"
+                style="color:#b91c1c">
+          ${iconTrash()}
+        </button>
       </div>
     `;
 
@@ -155,9 +163,14 @@ function categoryRow(cat, { onRenamed, onDeleted }) {
     row.innerHTML = `
       <input data-name class="input flex-1" maxlength="60"
              value="${escapeHtml(cat.name)}" autocomplete="off" />
-      <div class="flex gap-2 shrink-0">
-        <button data-cancel type="button" class="btn btn-ghost text-xs">Cancel</button>
-        <button data-save   type="button" class="btn btn-primary text-xs">Save</button>
+      <div class="flex items-center gap-1 shrink-0">
+        <button data-cancel type="button" class="btn-icon" title="Cancel" aria-label="Cancel rename">
+          ${iconX()}
+        </button>
+        <button data-save type="button" class="btn-icon" title="Save" aria-label="Save name"
+                style="background:var(--color-primary); color:#fff">
+          ${iconCheck()}
+        </button>
       </div>
     `;
     const input  = row.querySelector('[data-name]');
@@ -177,7 +190,6 @@ function categoryRow(cat, { onRenamed, onDeleted }) {
         return;
       }
       saveBtn.disabled = true;
-      saveBtn.textContent = 'Saving…';
       try {
         await renameCategory(cat.id, newName);
         showToast('Renamed', { variant: 'success' });
@@ -185,7 +197,6 @@ function categoryRow(cat, { onRenamed, onDeleted }) {
       } catch (err) {
         showToast(err.message || 'Rename failed', { variant: 'error' });
         saveBtn.disabled = false;
-        saveBtn.textContent = 'Save';
         input.focus();
       }
     }
@@ -227,6 +238,26 @@ function usageLabel(n) {
   if (n === 0) return 'Unused';
   if (n === 1) return 'Used by 1 product';
   return `Used by ${n} products`;
+}
+
+const ICON = `width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+  stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"`;
+function iconPlus()   { return `<svg ${ICON}><path d="M12 5v14M5 12h14"/></svg>`; }
+function iconCheck()  { return `<svg ${ICON}><polyline points="20 6 9 17 4 12"/></svg>`; }
+function iconX()      { return `<svg ${ICON}><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`; }
+function iconPencil() {
+  return `<svg ${ICON}>
+    <path d="M12 20h9"/>
+    <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4z"/>
+  </svg>`;
+}
+function iconTrash() {
+  return `<svg ${ICON}>
+    <polyline points="3 6 5 6 21 6"/>
+    <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+    <path d="M10 11v6M14 11v6"/>
+    <path d="M9 6V4a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/>
+  </svg>`;
 }
 
 function errorBox(msg) {

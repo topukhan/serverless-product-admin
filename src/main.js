@@ -22,11 +22,14 @@ import { ForgotPasswordPage } from './pages/forgot-password.js';
 import { AccountPage } from './pages/account.js';
 import { AccountOrdersPage } from './pages/account-orders.js';
 import { AccountOrderPage } from './pages/account-order.js';
+import { AboutPage } from './pages/about.js';
+import { ContactPage } from './pages/contact.js';
 
 import { AdminLoginPage } from './pages/admin/login.js';
 import { AdminDashboard } from './pages/admin/dashboard.js';
 import { AdminProductsList } from './pages/admin/products-list.js';
 import { AdminProductEdit } from './pages/admin/product-edit.js';
+import { AdminProductShow } from './pages/admin/product-show.js';
 import { AdminCategoriesPage } from './pages/admin/categories.js';
 import { AdminReviewsPage } from './pages/admin/reviews.js';
 import { AdminQuestionsPage } from './pages/admin/questions.js';
@@ -39,6 +42,11 @@ import { AdminNotificationsPage } from './pages/admin/notifications.js';
 import { AdminBannersPage } from './pages/admin/banners.js';
 import { AdminComingSoon } from './pages/admin/coming-soon.js';
 import { AdminCustomersPage } from './pages/admin/customers.js';
+import { AdminDiscountsPage } from './pages/admin/discounts.js';
+import { AdminNoticesPage } from './pages/admin/notices.js';
+import { AdminAboutPage } from './pages/admin/about.js';
+import { AdminContactPage } from './pages/admin/contact.js';
+import { AdminFooterPage } from './pages/admin/footer.js';
 
 async function boot() {
   await loadBranding();
@@ -62,6 +70,10 @@ async function boot() {
   defineRoute('/account/orders/:orderNumber',
               async (params) => Layout(await AccountOrderPage(params)));
 
+  /* Static pages */
+  defineRoute('/about',   async () => Layout(await AboutPage()));
+  defineRoute('/contact', async () => Layout(await ContactPage()));
+
   /* Admin routes */
   defineRoute('/admin/login',       async () => AdminLoginPage());
 
@@ -75,6 +87,9 @@ async function boot() {
   );
   defineRoute('/admin/products/new', async () =>
     requireAdmin(async () => AdminLayout(await AdminProductEdit(), { active: 'products' }))
+  );
+  defineRoute('/admin/products/:id/view', async (params) =>
+    requireAdmin(async () => AdminLayout(await AdminProductShow(params), { active: 'products' }))
   );
   defineRoute('/admin/products/:id', async (params) =>
     requireAdmin(async () => AdminLayout(await AdminProductEdit(params), { active: 'products' }))
@@ -120,6 +135,24 @@ async function boot() {
 
   defineRoute('/admin/customers', async (params) =>
     requireAdmin(async () => AdminLayout(await AdminCustomersPage(params), { active: 'customers' }))
+  );
+
+  defineRoute('/admin/discounts', async () =>
+    requireAdmin(async () => AdminLayout(await AdminDiscountsPage(), { active: 'discounts' }))
+  );
+
+  defineRoute('/admin/notices', async () =>
+    requireAdmin(async () => AdminLayout(await AdminNoticesPage(), { active: 'notices' }))
+  );
+
+  defineRoute('/admin/about', async () =>
+    requireAdmin(async () => AdminLayout(await AdminAboutPage(), { active: 'about' }))
+  );
+  defineRoute('/admin/contact', async () =>
+    requireAdmin(async () => AdminLayout(await AdminContactPage(), { active: 'contact' }))
+  );
+  defineRoute('/admin/footer', async () =>
+    requireAdmin(async () => AdminLayout(await AdminFooterPage(), { active: 'footer' }))
   );
 
   // Friendly 404 wrapped in the public Layout so it gets the header + footer.

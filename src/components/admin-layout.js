@@ -10,18 +10,53 @@ import { showToast } from './toast.js';
 import { confirmDialog } from './dialog.js';
 import { escapeHtml } from '../lib/dom.js';
 
-const NAV = [
-  { key: 'dashboard',     href: '#/admin',               label: 'Dashboard',      icon: iconDashboard },
-  { key: 'orders',        href: '#/admin/orders',        label: 'Orders',         icon: iconCart, badge: 'pending' },
-  { key: 'customers',     href: '#/admin/customers',     label: 'Customers',      icon: iconUsers },
-  { key: 'products',      href: '#/admin/products',      label: 'Products',       icon: iconBox },
-  { key: 'categories',    href: '#/admin/categories',    label: 'Categories',     icon: iconTag },
-  { key: 'reviews',       href: '#/admin/reviews',       label: 'Reviews',        icon: iconStar },
-  { key: 'questions',     href: '#/admin/questions',     label: 'Questions',      icon: iconChat },
-  { key: 'banners',       href: '#/admin/banners',       label: 'Banners',        icon: iconImage },
-  { key: 'branding',      href: '#/admin/branding',      label: 'Theme & Branding', icon: iconPalette },
-  { key: 'notifications', href: '#/admin/notifications', label: 'Notifications',  icon: iconBell },
-  { key: 'site-settings', href: '#/admin/site-settings', label: 'Site settings',  icon: iconSliders },
+const NAV_GROUPS = [
+  {
+    label: null,
+    items: [
+      { key: 'dashboard',   href: '#/admin',           label: 'Dashboard', icon: iconDashboard },
+    ],
+  },
+  {
+    label: 'Sales',
+    items: [
+      { key: 'orders',      href: '#/admin/orders',    label: 'Orders',    icon: iconCart, badge: 'pending' },
+      { key: 'customers',   href: '#/admin/customers', label: 'Customers', icon: iconUsers },
+    ],
+  },
+  {
+    label: 'Catalog',
+    items: [
+      { key: 'products',    href: '#/admin/products',   label: 'Products',   icon: iconBox },
+      { key: 'categories',  href: '#/admin/categories', label: 'Categories', icon: iconTag },
+      { key: 'reviews',     href: '#/admin/reviews',    label: 'Reviews',    icon: iconStar },
+      { key: 'questions',   href: '#/admin/questions',  label: 'Questions',  icon: iconChat },
+    ],
+  },
+  {
+    label: 'Marketing',
+    items: [
+      { key: 'banners',     href: '#/admin/banners',   label: 'Banners',     icon: iconImage },
+      { key: 'discounts',   href: '#/admin/discounts', label: 'Promo codes', icon: iconPercent },
+      { key: 'notices',     href: '#/admin/notices',   label: 'Notices',     icon: iconMegaphone },
+    ],
+  },
+  {
+    label: 'Pages',
+    items: [
+      { key: 'about',   href: '#/admin/about',   label: 'About page', icon: iconBook },
+      { key: 'contact', href: '#/admin/contact', label: 'Contact',    icon: iconPhone },
+      { key: 'footer',  href: '#/admin/footer',  label: 'Footer',     icon: iconLayout },
+    ],
+  },
+  {
+    label: 'Settings',
+    items: [
+      { key: 'branding',      href: '#/admin/branding',      label: 'Theme & Branding', icon: iconPalette },
+      { key: 'notifications', href: '#/admin/notifications', label: 'Notifications',    icon: iconBell },
+      { key: 'site-settings', href: '#/admin/site-settings', label: 'Site settings',    icon: iconSliders },
+    ],
+  },
 ];
 
 export async function AdminLayout(content, { active = '' } = {}) {
@@ -43,23 +78,28 @@ export async function AdminLayout(content, { active = '' } = {}) {
 
   aside.innerHTML = `
     <div class="px-4 py-3 flex items-center gap-2 lg:px-5 lg:py-4">
-      <a href="#/" class="flex items-center gap-2 flex-1 min-w-0">
+      <a href="#/admin" class="flex items-center gap-2 flex-1 min-w-0">
         <span class="inline-block w-7 h-7 rounded-md shrink-0" style="background: var(--color-primary)"></span>
         <span class="font-semibold tracking-tight">Admin</span>
       </a>
       <!-- Mobile-only controls -->
       <button data-theme-toggle class="btn-icon lg:hidden" aria-label="Toggle theme"></button>
-      <button data-mobile-toggle aria-label="Toggle navigation" class="lg:hidden btn-icon">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      <button data-mobile-toggle aria-label="Toggle navigation" class="lg:hidden btn-icon relative">
+        <svg data-icon-bars width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
              stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M3 6h18M3 12h18M3 18h18"/>
+        </svg>
+        <svg data-icon-x class="hidden" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+             stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
         </svg>
       </button>
     </div>
 
     <nav data-nav class="px-2 pb-4 lg:pb-2 lg:flex-1 lg:overflow-y-auto hidden lg:block">
-      ${NAV.map((it) => navItem(it, active)).join('')}
+      ${NAV_GROUPS.map((g, i) => navGroup(g, active, i === 0)).join('')}
     </nav>
+    <div data-mobile-backdrop class="hidden"></div>
 
     <div class="hidden lg:block px-5 py-4 border-t" style="border-color: var(--color-border)">
       <div class="flex items-center justify-between gap-2">
@@ -70,24 +110,59 @@ export async function AdminLayout(content, { active = '' } = {}) {
     </div>
   `;
 
-  // Mobile nav toggle
-  const mobileNav = aside.querySelector('[data-nav]');
-  aside.querySelector('[data-mobile-toggle]').addEventListener('click', (e) => {
+  // Mobile nav: floating panel with backdrop + body scroll lock.
+  const mobileNav   = aside.querySelector('[data-nav]');
+  const backdrop    = aside.querySelector('[data-mobile-backdrop]');
+  const toggleBtn   = aside.querySelector('[data-mobile-toggle]');
+  const iconBars    = toggleBtn.querySelector('[data-icon-bars]');
+  const iconX       = toggleBtn.querySelector('[data-icon-x]');
+  let isOpen = false;
+  let savedBodyOverflow = '';
+
+  function openMobileNav() {
+    if (isOpen) return;
+    isOpen = true;
+    mobileNav.classList.remove('hidden');
+    mobileNav.classList.add('admin-nav-mobile-open');
+    backdrop.classList.remove('hidden');
+    backdrop.classList.add('admin-nav-mobile-backdrop');
+    iconBars.classList.add('hidden');
+    iconX.classList.remove('hidden');
+    savedBodyOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+  }
+  function closeMobileNav() {
+    if (!isOpen) return;
+    isOpen = false;
+    mobileNav.classList.add('hidden');
+    mobileNav.classList.remove('admin-nav-mobile-open');
+    backdrop.classList.add('hidden');
+    backdrop.classList.remove('admin-nav-mobile-backdrop');
+    iconBars.classList.remove('hidden');
+    iconX.classList.add('hidden');
+    document.body.style.overflow = savedBodyOverflow;
+  }
+
+  toggleBtn.addEventListener('click', (e) => {
     e.stopPropagation();
-    mobileNav.classList.toggle('hidden');
+    if (isOpen) closeMobileNav(); else openMobileNav();
   });
+  backdrop.addEventListener('click', closeMobileNav);
 
-  // Close mobile nav when clicking outside the aside
-  const closeOnOutside = (e) => {
-    if (!aside.isConnected) { document.removeEventListener('click', closeOnOutside); return; }
-    if (!aside.contains(e.target)) mobileNav.classList.add('hidden');
-  };
-  document.addEventListener('click', closeOnOutside);
-
-  // Close mobile nav when a nav link is clicked
+  // Close on link tap.
   mobileNav.querySelectorAll('a').forEach((a) =>
-    a.addEventListener('click', () => mobileNav.classList.add('hidden'))
+    a.addEventListener('click', closeMobileNav)
   );
+
+  // Make sure body scroll is restored if this layout unmounts mid-open
+  // (e.g., navigation while menu is open on mobile).
+  const observer = new MutationObserver(() => {
+    if (!aside.isConnected && isOpen) {
+      document.body.style.overflow = savedBodyOverflow;
+      observer.disconnect();
+    }
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
 
   // Admin-side theme toggle — there are two buttons (mobile + desktop).
   const themeBtns = aside.querySelectorAll('[data-theme-toggle]');
@@ -174,6 +249,19 @@ function setBadge(parent, selector, dataKey, count, bg, prefix = '') {
   }
 }
 
+function navGroup(group, active, isFirst) {
+  const divider = isFirst
+    ? ''
+    : `<div class="mx-3 mt-4 mb-3 border-t" style="border-color:var(--color-border)"></div>`;
+  const heading = group.label
+    ? `<div class="px-3 ${isFirst ? 'pt-2' : ''} mb-1.5 text-[11px] font-semibold uppercase tracking-[0.14em]"
+            style="color:var(--color-text-muted, var(--color-text)); opacity:.65">
+         ${escapeHtml(group.label)}
+       </div>`
+    : `<div class="${isFirst ? 'pt-2' : ''}"></div>`;
+  return divider + heading + group.items.map((it) => navItem(it, active)).join('');
+}
+
 function navItem({ href, label, icon, key }, active) {
   const isActive = active === key;
   const bg = isActive ? 'background: var(--color-primary-soft);' : '';
@@ -242,6 +330,25 @@ function iconUsers() { return `<svg ${ICON_BASE}>
   <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
   <circle cx="9" cy="7" r="4"/>
   <path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+</svg>`; }
+function iconPercent() { return `<svg ${ICON_BASE}>
+  <line x1="19" y1="5" x2="5" y2="19"/>
+  <circle cx="6.5" cy="6.5" r="2.5"/><circle cx="17.5" cy="17.5" r="2.5"/>
+</svg>`; }
+function iconMegaphone() { return `<svg ${ICON_BASE}>
+  <path d="M3 11v2a2 2 0 0 0 2 2h1l4 4V5L6 9H5a2 2 0 0 0-2 2z"/>
+  <path d="M14 7a5 5 0 0 1 0 10"/>
+</svg>`; }
+function iconBook() { return `<svg ${ICON_BASE}>
+  <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>
+  <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
+</svg>`; }
+function iconPhone() { return `<svg ${ICON_BASE}>
+  <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/>
+</svg>`; }
+function iconLayout() { return `<svg ${ICON_BASE}>
+  <rect x="3" y="3" width="18" height="18" rx="2"/>
+  <line x1="3" y1="15" x2="21" y2="15"/>
 </svg>`; }
 
 function sunIcon() {

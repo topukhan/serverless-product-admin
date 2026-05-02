@@ -335,7 +335,7 @@ function chargesCard(order) {
       <h2 class="font-semibold mb-3">Totals</h2>
       <dl class="text-sm space-y-2">
         <div class="flex justify-between"><dt class="muted">Subtotal</dt><dd>${formatPrice(order.subtotal)}</dd></div>
-        <div class="flex justify-between"><dt class="muted">Discount</dt><dd>− ${formatPrice(order.discount_amount)}</dd></div>
+        <div class="flex justify-between"><dt class="muted">Discount${order.discount_code_info?.code ? ` <span class="font-mono">(${escapeHtml(order.discount_code_info.code)})</span>` : ''}</dt><dd>− ${formatPrice(order.discount_amount)}</dd></div>
         <div class="flex justify-between"><dt class="muted">Charge</dt><dd>${formatPrice(order.charge_amount)}</dd></div>
         <div class="flex justify-between pt-2 border-t" style="border-color:var(--color-border)">
           <dt class="font-semibold">Total</dt>

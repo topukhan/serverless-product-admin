@@ -7,6 +7,8 @@ import { StarsDisplay } from '../components/stars.js';
 import { Gallery } from '../components/gallery.js';
 import { ReviewForm, ReviewItem } from '../components/review-form.js';
 import { QuestionForm, QuestionItem } from '../components/question-form.js';
+import { mountNotices } from '../components/notice.js';
+import { sanitizeHtml } from '../lib/sanitize.js';
 import { escapeHtml } from '../lib/dom.js';
 
 export async function ProductDetailPage({ id }) {
@@ -24,6 +26,12 @@ export async function ProductDetailPage({ id }) {
     root.innerHTML = errorState(e.message);
     return root;
   }
+
+  const noticeSlot = document.createElement('div');
+  root.appendChild(noticeSlot);
+  mountNotices(noticeSlot, 'product_detail').then((ids) => {
+    if (ids.length) noticeSlot.className = 'mb-6 space-y-3';
+  });
 
   root.appendChild(Hero(product, reviews));
   if (product.description) root.appendChild(DescriptionSection(product));
@@ -126,9 +134,16 @@ function DescriptionSection(p) {
   const sec = document.createElement('section');
   sec.className = 'mt-12 pt-10 border-t';
   sec.style.borderColor = 'var(--color-border)';
+  // Description may contain rich HTML produced by the admin Quill editor.
+  // Sanitize before rendering; fall back to plain-text wrapping for old
+  // data that doesn't include any tags.
+  const looksLikeHtml = /<[a-z][\s\S]*>/i.test(p.description);
+  const body = looksLikeHtml
+    ? `<div class="prose-content max-w-2xl">${sanitizeHtml(p.description)}</div>`
+    : `<div class="leading-relaxed whitespace-pre-line max-w-2xl">${escapeHtml(p.description)}</div>`;
   sec.innerHTML = `
     <h2 class="text-xl font-bold tracking-tight mb-4">Description</h2>
-    <div class="leading-relaxed whitespace-pre-line max-w-2xl">${escapeHtml(p.description)}</div>
+    ${body}
   `;
   return sec;
 }

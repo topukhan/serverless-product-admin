@@ -1,6 +1,7 @@
 import { getOrderView, STATUS_META, ZONE_LABELS } from '../services/orders.js';
 import { formatPrice } from '../services/products.js';
 import { getBranding } from '../services/branding.js';
+import { supabase } from '../services/supabase.js';
 import { escapeHtml } from '../lib/dom.js';
 
 export async function OrderViewPage(params) {
@@ -33,6 +34,10 @@ export async function OrderViewPage(params) {
       </div>`;
     return root;
   }
+
+  // Hydrate items with current product images. Falls back gracefully if
+  // the lookup fails or a product was deleted.
+  await hydrateItemImages(order);
 
   root.appendChild(InvoiceCard(order));
 
@@ -106,24 +111,30 @@ function InvoiceCard(order) {
         <table class="w-full text-sm">
           <thead class="text-xs uppercase muted tracking-wider">
             <tr class="border-b" style="border-color:var(--color-border)">
-              <th class="text-left py-2 font-medium">Item</th>
-              <th class="text-right py-2 font-medium">Price</th>
-              <th class="text-right py-2 font-medium">Qty</th>
-              <th class="text-right py-2 font-medium">Total</th>
+              <th class="text-left py-2 pr-2 font-medium">Item</th>
+              <th class="text-right py-2 pl-3 sm:pl-5 font-medium">Price</th>
+              <th class="text-right py-2 pl-3 sm:pl-5 font-medium hidden sm:table-cell">Qty</th>
+              <th class="text-right py-2 pl-3 sm:pl-5 font-medium">Total</th>
             </tr>
           </thead>
           <tbody>
             ${(order.items || []).map((it) => `
               <tr class="border-b" style="border-color:var(--color-border)">
-                <td class="py-3">
-                  <div class="font-medium">${escapeHtml(it.product_name)}</div>
-                  ${it.product_id
-                    ? `<div class="text-[11px] muted font-mono">${it.product_id.slice(0, 8)}</div>`
-                    : `<div class="text-[11px] muted">(product removed)</div>`}
+                <td class="py-3 pr-2 align-top">
+                  <div class="flex items-start gap-3">
+                    ${itemThumb(it)}
+                    <div class="min-w-0 flex-1">
+                      <div class="font-medium leading-snug">${escapeHtml(it.product_name)}</div>
+                      ${it.product_id ? '' : `<div class="text-[11px] muted">(product removed)</div>`}
+                      <div class="text-[11px] muted mt-1 sm:hidden">
+                        Qty ${it.quantity}
+                      </div>
+                    </div>
+                  </div>
                 </td>
-                <td class="py-3 text-right">${formatPrice(it.product_price)}</td>
-                <td class="py-3 text-right">${it.quantity}</td>
-                <td class="py-3 text-right font-medium">${formatPrice(it.line_total)}</td>
+                <td class="py-3 pl-3 sm:pl-5 text-right whitespace-nowrap align-top">${formatPrice(it.product_price)}</td>
+                <td class="py-3 pl-3 sm:pl-5 text-right whitespace-nowrap align-top hidden sm:table-cell">${it.quantity}</td>
+                <td class="py-3 pl-3 sm:pl-5 text-right whitespace-nowrap font-medium align-top">${formatPrice(it.line_total)}</td>
               </tr>
             `).join('')}
           </tbody>
@@ -232,6 +243,30 @@ function showThankYouPopup(order, onClose) {
 
   backdrop.addEventListener('click', (e) => { if (e.target === backdrop) close(); });
   modal.querySelector('[data-view]').addEventListener('click', close);
+}
+
+// Looks up current image_url for each item's product_id. Items whose
+// product was deleted simply fall through with image_url = null.
+async function hydrateItemImages(order) {
+  const items = order.items || [];
+  const ids = [...new Set(items.map((it) => it.product_id).filter(Boolean))];
+  if (ids.length === 0) return;
+  try {
+    const { data } = await supabase.from('products').select('id, image_url').in('id', ids);
+    const map = new Map((data || []).map((p) => [p.id, p.image_url]));
+    items.forEach((it) => { it.image_url = map.get(it.product_id) || null; });
+  } catch { /* non-fatal — render without images */ }
+}
+
+function itemThumb(it) {
+  const fallback = `<div class="w-11 h-11 rounded-md flex items-center justify-center text-[10px] muted shrink-0 print-hide"
+                         style="background:var(--color-bg);border:1px solid var(--color-border)">
+                      ${it.product_id ? '—' : '✕'}
+                    </div>`;
+  if (!it.image_url) return fallback;
+  return `<img src="${escapeHtml(it.image_url)}" alt=""
+               class="w-11 h-11 rounded-md object-cover shrink-0 print-hide"
+               style="background:var(--color-bg);border:1px solid var(--color-border)" />`;
 }
 
 function zoneLabel(zone) {

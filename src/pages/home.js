@@ -3,11 +3,24 @@ import { getCatalog } from '../services/products.js';
 import { getBannerSlides } from '../services/banners.js';
 import { ProductCard } from '../components/product-card.js';
 import { BannerCarousel } from '../components/banner-carousel.js';
+import { mountNotices } from '../components/notice.js';
 import { escapeHtml } from '../lib/dom.js';
 
 export async function HomePage() {
   const b = getBranding();
   const root = document.createElement('div');
+
+  // Below-nav notices land here. Empty container is invisible; spacing
+  // classes are applied only when at least one notice is painted so the
+  // page doesn't gain margin when there's nothing to show.
+  const noticeSlot = document.createElement('div');
+  root.appendChild(noticeSlot);
+  mountNotices(noticeSlot, 'home_below_nav').then((ids) => {
+    if (ids.length) noticeSlot.className = 'container-x mt-6 space-y-3';
+  });
+
+  // First-visit alert(s). Render into <body> so they live above the page.
+  mountNotices(document.body, 'home_modal');
 
   // Banner carousel (admin-managed). Falls back to static hero if no slides.
   let slides = [];

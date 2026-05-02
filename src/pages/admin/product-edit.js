@@ -61,7 +61,7 @@ export async function AdminProductEdit({ id } = {}) {
   `;
   form.appendChild(header);
 
-  /* Basic info */
+  /* Basic info — Quill rich-text editor for description */
   const basic = section('Basics', `
     <div>
       <label class="label" for="f-name">Name</label>
@@ -69,13 +69,35 @@ export async function AdminProductEdit({ id } = {}) {
              value="${escapeHtml(product.name)}" placeholder="Product name" />
     </div>
     <div class="mt-4">
-      <label class="label" for="f-desc">Description</label>
-      <textarea id="f-desc" name="description" rows="4" maxlength="4000"
-                class="input resize-y"
-                placeholder="What is this product?">${escapeHtml(product.description || '')}</textarea>
+      <label class="label">Description</label>
+      <div class="rounded-lg overflow-hidden" style="border:1px solid var(--color-border)">
+        <div data-desc-editor style="min-height:200px"></div>
+      </div>
+      <p class="text-xs muted mt-1">Rich text supported — headings, bold, italic, lists, links.</p>
     </div>
   `);
   form.appendChild(basic);
+
+  // Lazy-load Quill (and snow theme CSS) only on this admin page.
+  let quill = null;
+  (async () => {
+    await import('quill/dist/quill.snow.css');
+    const { default: Quill } = await import('quill');
+    const editorEl = basic.querySelector('[data-desc-editor]');
+    quill = new Quill(editorEl, {
+      theme: 'snow',
+      placeholder: 'What is this product?',
+      modules: {
+        toolbar: [
+          [{ header: [2, 3, false] }],
+          ['bold', 'italic', 'underline', 'strike'],
+          [{ list: 'ordered' }, { list: 'bullet' }, 'blockquote'],
+          ['link', 'clean'],
+        ],
+      },
+    });
+    if (product.description) quill.clipboard.dangerouslyPasteHTML(product.description);
+  })();
 
   /* Pricing, stock, sold */
   const pricing = section('Pricing & inventory', `
@@ -163,7 +185,10 @@ export async function AdminProductEdit({ id } = {}) {
     const stock = Math.max(0, parseInt(fd.get('stock'), 10) || 0);
     const sold_count    = Math.max(0, parseInt(fd.get('sold_count'),    10) || 0);
     const display_order = Math.max(0, parseInt(fd.get('display_order'), 10) || 0);
-    const description = String(fd.get('description') || '').trim();
+    // Quill stores its content as HTML in the editor's root. Empty docs
+    // come through as "<p><br></p>" — normalise those to empty string.
+    const rawDesc = quill ? quill.root.innerHTML : '';
+    const description = /^(<p>(<br ?\/?>)?<\/p>)?$/i.test(rawDesc.trim()) ? '' : rawDesc;
 
     const image_url = thumbUploader.getValue() || null;
     const gallery_urls = gallerySlots.map((u) => u.getValue()).filter(Boolean);

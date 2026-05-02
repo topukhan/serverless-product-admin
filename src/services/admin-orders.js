@@ -38,7 +38,10 @@ export async function listOrders({
 
 export async function getAdminOrder(id) {
   const { data: order, error } = await supabase
-    .from('orders').select('*').eq('id', id).single();
+    .from('orders')
+    .select('*, discount_code_info:discount_codes(code)')
+    .eq('id', id)
+    .single();
   if (error) throw error;
 
   const [{ data: items }, { data: events }] = await Promise.all([

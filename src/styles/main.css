@@ -47,6 +47,71 @@
 }
 
 html, body { height: 100%; }
+
+/* ---------- Admin mobile nav (floating panel) ----------
+   Mobile-only positioning: turns the inline nav into a fixed drawer that
+   sits below the brand bar, has its own scroll, and is dismissed via the
+   backdrop or the close (X) button. Desktop layout untouched. */
+@media (max-width: 1023px) {
+  .admin-nav-mobile-open {
+    position: fixed;
+    top: 60px;
+    left: 12px;
+    right: 12px;
+    max-height: calc(100vh - 76px);
+    overflow-y: auto;
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: 16px;
+    box-shadow: 0 12px 32px rgb(0 0 0 / 0.18), 0 2px 6px rgb(0 0 0 / 0.06);
+    z-index: 40;
+    padding: 8px 8px 14px;
+    animation: admin-nav-pop 180ms cubic-bezier(0.22, 0.61, 0.36, 1);
+  }
+  .admin-nav-mobile-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgb(15 17 13 / 0.32);
+    backdrop-filter: blur(2px);
+    z-index: 35;
+    animation: admin-nav-fade 160ms ease-out;
+  }
+}
+@keyframes admin-nav-pop {
+  from { opacity: 0; transform: translateY(-4px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+@keyframes admin-nav-fade {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+/* ---------- Modern themed scrollbar ----------
+   Uses CSS vars so it adapts to light/dark themes. Webkit gets the rich
+   styling; Firefox gets a thin variant via scrollbar-* properties. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--color-text) 25%, transparent) transparent;
+}
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--color-text) 18%, transparent);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+  transition: background 160ms ease;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--color-text) 36%, transparent);
+  background-clip: padding-box;
+}
+*::-webkit-scrollbar-corner { background: transparent; }
 body {
   color: var(--color-text);
   background: var(--color-bg);
@@ -127,6 +192,36 @@ body {
    When the user prints the order page (Download invoice), strip all chrome
    and show only the #invoice card. Buttons, header, footer, and anything
    tagged .print-hide are removed from the print output. */
+/* Prose styles for rendered rich-text (admin About page output). Mirrors
+   the structure Quill emits and stays theme-aware via CSS vars. */
+.prose-content { color: var(--color-text); }
+.prose-content > * + * { margin-top: 1em; }
+.prose-content h1 { font-size: 2rem; font-weight: 700; line-height: 1.2; margin-top: 1.6em; letter-spacing: -0.02em; }
+.prose-content h2 { font-size: 1.6rem; font-weight: 700; line-height: 1.25; margin-top: 1.5em; letter-spacing: -0.01em; }
+.prose-content h3 { font-size: 1.25rem; font-weight: 600; line-height: 1.3; margin-top: 1.3em; }
+.prose-content p, .prose-content li { line-height: 1.7; }
+.prose-content a { color: var(--color-primary); text-decoration: underline; text-underline-offset: 2px; }
+.prose-content a:hover { text-decoration-thickness: 2px; }
+.prose-content strong { font-weight: 600; }
+.prose-content em { font-style: italic; }
+.prose-content ul, .prose-content ol { padding-left: 1.4em; }
+.prose-content ul { list-style: disc; }
+.prose-content ol { list-style: decimal; }
+.prose-content blockquote {
+  border-left: 3px solid var(--color-primary);
+  padding-left: 1em;
+  margin-left: 0;
+  color: color-mix(in srgb, var(--color-text) 80%, transparent);
+  font-style: italic;
+}
+.prose-content code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.92em;
+  background: var(--color-primary-soft);
+  padding: 0.15em 0.4em;
+  border-radius: 4px;
+}
+
 .print-only-block { display: none; }
 
 @media print {

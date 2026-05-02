@@ -18,6 +18,7 @@ export async function placeOrder(customer, cart) {
     customer_address: customer.address?.trim(),
     customer_note:    customer.note?.trim() || null,
     delivery_zone:    customer.deliveryZone, // 'inside_dhaka' | 'outside_dhaka'
+    discount_code:    customer.discountCode?.trim() || null,
     items,
   };
 
@@ -69,6 +70,19 @@ function mapOrderError(err) {
   }
   if (m.includes('invalid_zone')) {
     return Object.assign(new Error('Please choose a delivery zone.'), { code: 'zone' });
+  }
+  if (m.includes('discount_min_subtotal')) {
+    const min = err.message.split(':')[1] || '';
+    return Object.assign(new Error(`Minimum order of ${min.trim()} required for this promo code.`), { code: 'discount' });
+  }
+  if (m.includes('discount_exhausted')) {
+    return Object.assign(new Error('This promo code has reached its usage limit.'), { code: 'discount' });
+  }
+  if (m.includes('discount_customer_limit')) {
+    return Object.assign(new Error('You have already used this promo code.'), { code: 'discount' });
+  }
+  if (m.includes('discount_invalid')) {
+    return Object.assign(new Error('Invalid or expired promo code.'), { code: 'discount' });
   }
   return err;
 }

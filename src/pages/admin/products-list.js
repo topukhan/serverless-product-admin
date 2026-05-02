@@ -75,44 +75,65 @@ export async function AdminProductsList() {
 
   function productRow(p) {
     const card = document.createElement('div');
-    card.className = 'card p-4 flex items-start gap-4';
+    card.className = 'card p-3 sm:p-4';
 
     const cats = (catsByProduct.get(p.id) || []).map((id) => catName.get(id)).filter(Boolean);
+    const galleryCount = Array.isArray(p.gallery_urls) ? p.gallery_urls.length : 0;
+    const sold = Number(p.sold_count) || 0;
 
     card.innerHTML = `
-      <div class="w-20 h-20 sm:w-24 sm:h-24 rounded-md overflow-hidden shrink-0"
-           style="background: var(--color-bg)">
-        ${p.image_url
-          ? `<img src="${p.image_url}" alt="" class="w-full h-full object-cover" />`
-          : `<div class="w-full h-full flex items-center justify-center muted text-xs">No image</div>`}
-      </div>
-      <div class="flex-1 min-w-0">
-        <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-          <h3 class="font-medium">${escapeHtml(p.name)}</h3>
-          <span class="font-semibold" style="color: var(--color-primary)">${formatPrice(p.price)}</span>
-        </div>
-        <div class="mt-1 flex flex-wrap items-center gap-2 text-xs">
-          <span class="muted">Order: <span class="font-medium" style="color:var(--color-text)">${p.display_order ?? 0}</span></span>
-          <span class="muted">· Stock:
-            <span class="font-medium" style="${stockTone(p.stock)}">${p.stock}</span>
-          </span>
-          ${Number(p.sold_count) > 0
-            ? `<span class="muted">· Sold: <span class="font-medium" style="color: var(--color-text)">${p.sold_count}</span></span>`
-            : ''}
-          ${(p.gallery_urls || []).length > 0
-            ? `<span class="muted">· Gallery: ${p.gallery_urls.length}</span>` : ''}
+      <div class="flex items-start gap-3 sm:gap-4">
+        <!-- Thumb -->
+        <a href="#/admin/products/${p.id}/view"
+           class="block w-16 h-16 sm:w-24 sm:h-24 rounded-md overflow-hidden shrink-0"
+           style="background: var(--color-bg)" aria-label="View ${escapeHtml(p.name)}">
+          ${p.image_url
+            ? `<img src="${p.image_url}" alt="" class="w-full h-full object-cover" />`
+            : `<div class="w-full h-full flex items-center justify-center muted text-[10px]">No image</div>`}
+        </a>
+
+        <!-- Main content -->
+        <div class="flex-1 min-w-0">
+          <div class="flex items-start justify-between gap-2">
+            <div class="flex-1 min-w-0">
+              <h3 class="font-medium text-[14px] sm:text-[15px] leading-snug line-clamp-2 break-words">
+                ${escapeHtml(p.name)}
+              </h3>
+              <div class="font-semibold text-[15px] sm:text-base mt-1" style="color: var(--color-primary)">
+                ${formatPrice(p.price)}
+              </div>
+            </div>
+            <!-- Actions -->
+            <div class="flex items-center gap-0.5 shrink-0 -mr-1 -mt-1">
+              <a href="#/admin/products/${p.id}/view" class="btn-icon" title="View"
+                 aria-label="View ${escapeHtml(p.name)}">${iconEye()}</a>
+              <a href="#/admin/products/${p.id}" class="btn-icon" title="Edit"
+                 aria-label="Edit ${escapeHtml(p.name)}">${iconPencil()}</a>
+              <button data-delete class="btn-icon" title="Delete"
+                      aria-label="Delete ${escapeHtml(p.name)}"
+                      style="color:#b91c1c">${iconTrash()}</button>
+            </div>
+          </div>
+
+          <!-- Stat chips -->
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            ${stockChip(p.stock)}
+            ${sold > 0          ? statChip('Sold',     sold)         : ''}
+            ${galleryCount > 0  ? statChip('Gallery',  galleryCount) : ''}
+            ${statChip('Order', p.display_order ?? 0)}
+          </div>
+
+          <!-- Categories -->
           ${cats.length > 0
-            ? `<span class="muted">·</span>` +
-              cats.map((n) =>
-                `<span class="px-2 py-0.5 rounded-full text-[11px]"
-                       style="background: var(--color-primary-soft); color: var(--color-primary)">${escapeHtml(n)}</span>`
-              ).join('')
-            : `<span class="muted">· no category</span>`}
+            ? `<div class="mt-2 flex flex-wrap gap-1.5">
+                 ${cats.map((n) => `
+                   <span class="text-[11px] font-medium px-2 py-0.5 rounded-full"
+                         style="background: var(--color-primary-soft); color: var(--color-primary)">
+                     ${escapeHtml(n)}
+                   </span>`).join('')}
+               </div>`
+            : `<div class="mt-2 text-[11px] muted">No category</div>`}
         </div>
-      </div>
-      <div class="flex flex-col sm:flex-row gap-2 shrink-0">
-        <a href="#/admin/products/${p.id}" class="btn btn-ghost text-xs">Edit</a>
-        <button data-delete class="btn btn-ghost text-xs" style="color:#b91c1c">Delete</button>
       </div>
     `;
 
@@ -146,10 +167,51 @@ export async function AdminProductsList() {
   return root;
 }
 
-function stockTone(n) {
-  if (n <= 0) return 'color:#b91c1c';
-  if (n < 5)  return 'color:#92400e';
-  return 'color: var(--color-text)';
+function stockChip(stock) {
+  const n = Number(stock) || 0;
+  if (n <= 0) {
+    return chipPill('Sold out', '#fee2e2', '#991b1b');
+  }
+  if (n < 5) {
+    return chipPill(`Stock: ${n}`, '#fef3c7', '#92400e');
+  }
+  return chipPill(`Stock: ${n}`, 'var(--color-bg)', 'var(--color-text)');
+}
+
+function statChip(label, value) {
+  return chipPill(`${label}: ${value}`, 'var(--color-bg)',
+    'var(--color-text-muted, var(--color-text))');
+}
+
+function chipPill(text, bg, color) {
+  return `<span class="text-[11px] font-medium px-2 py-0.5 rounded-full"
+                 style="background:${bg}; color:${color};
+                        border:1px solid color-mix(in srgb, var(--color-text) 8%, transparent)">
+    ${text}
+  </span>`;
+}
+
+const ICON = `width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+  stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"`;
+function iconEye() {
+  return `<svg ${ICON}>
+    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+    <circle cx="12" cy="12" r="3"/>
+  </svg>`;
+}
+function iconPencil() {
+  return `<svg ${ICON}>
+    <path d="M12 20h9"/>
+    <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4z"/>
+  </svg>`;
+}
+function iconTrash() {
+  return `<svg ${ICON}>
+    <polyline points="3 6 5 6 21 6"/>
+    <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+    <path d="M10 11v6M14 11v6"/>
+    <path d="M9 6V4a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/>
+  </svg>`;
 }
 
 function errorBox(msg) {

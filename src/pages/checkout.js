@@ -1,6 +1,7 @@
 import { getCart, clearCart } from '../services/cart.js';
 import { supabase } from '../services/supabase.js';
 import { placeOrder } from '../services/orders.js';
+import { validateCode } from '../services/discounts.js';
 import { isCustomerLoggedIn, fetchCustomerProfile } from '../services/customer-auth.js';
 import { formatPrice } from '../services/products.js';
 import { getBranding } from '../services/branding.js';
@@ -139,8 +140,23 @@ export async function CheckoutPage() {
             </li>`;
           }).join('')}
         </ul>
+        <div class="mt-4 pt-4 border-t" style="border-color:var(--color-border)">
+          <label class="label" for="c-promo">Promo code</label>
+          <div class="flex gap-2">
+            <input id="c-promo" data-promo class="input" maxlength="40"
+                   placeholder="Enter code" autocomplete="off" />
+            <button type="button" data-promo-apply class="btn btn-outline shrink-0">Apply</button>
+          </div>
+          <p data-promo-msg class="text-xs mt-1 hidden"></p>
+        </div>
         <dl class="mt-4 pt-4 border-t space-y-2 text-sm" style="border-color:var(--color-border)">
           <div class="flex justify-between"><dt class="muted">Subtotal</dt><dd>${formatPrice(subtotal)}</dd></div>
+          <div class="flex justify-between hidden" data-discount-row>
+            <dt class="muted">Discount<span data-discount-code></span>
+              <button type="button" data-promo-remove class="ml-1 text-xs underline" style="color:var(--color-primary)">remove</button>
+            </dt>
+            <dd>− <span data-discount-amt>0</span></dd>
+          </div>
           <div class="flex justify-between"><dt class="muted">Delivery (<span data-zone-label>${escapeHtml(zoneLabel.inside_dhaka)}</span>)</dt>
             <dd data-charge-amt>${formatPrice(zoneFee.inside_dhaka)}</dd></div>
         </dl>
@@ -215,8 +231,17 @@ export async function CheckoutPage() {
   const zoneLabelEl = root.querySelector('[data-zone-label]');
   const chargeAmtEl = root.querySelector('[data-charge-amt]');
   const totalEl = root.querySelector('[data-total]');
+  const promoInput   = root.querySelector('[data-promo]');
+  const promoApplyBtn = root.querySelector('[data-promo-apply]');
+  const promoRemoveBtn = root.querySelector('[data-promo-remove]');
+  const promoMsgEl   = root.querySelector('[data-promo-msg]');
+  const discountRow  = root.querySelector('[data-discount-row]');
+  const discountAmt  = root.querySelector('[data-discount-amt]');
+  const discountCode = root.querySelector('[data-discount-code]');
 
-  function paintZones() {
+  let promo = null; // { code, discount }
+
+  function paintTotals() {
     zonesEl.querySelectorAll('[data-zone]').forEach((el) => {
       const active = el.dataset.zone === zone;
       el.style.borderColor = active ? 'var(--color-primary)' : 'var(--color-border)';
@@ -226,15 +251,64 @@ export async function CheckoutPage() {
     });
     zoneLabelEl.textContent = zoneLabel[zone];
     chargeAmtEl.textContent = formatPrice(zoneFee[zone]);
-    totalEl.textContent = formatPrice(subtotal + zoneFee[zone]);
+    const discount = promo?.discount || 0;
+    if (discount > 0) {
+      discountRow.classList.remove('hidden');
+      discountAmt.textContent = formatPrice(discount);
+      discountCode.textContent = promo?.code ? ` (${promo.code})` : '';
+    } else {
+      discountRow.classList.add('hidden');
+    }
+    totalEl.textContent = formatPrice(Math.max(0, subtotal + zoneFee[zone] - discount));
   }
   zonesEl.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-zone]');
     if (!btn) return;
     zone = btn.dataset.zone;
-    paintZones();
+    paintTotals();
   });
-  paintZones();
+  paintTotals();
+
+  function setPromoMsg(text, ok) {
+    if (!text) {
+      promoMsgEl.classList.add('hidden');
+      promoMsgEl.textContent = '';
+      return;
+    }
+    promoMsgEl.textContent = text;
+    promoMsgEl.style.color = ok ? '#166534' : '#b91c1c';
+    promoMsgEl.classList.remove('hidden');
+  }
+
+  promoApplyBtn.addEventListener('click', async () => {
+    const code = promoInput.value.trim();
+    if (!code) return;
+    promoApplyBtn.disabled = true;
+    promoApplyBtn.textContent = 'Checking…';
+    try {
+      const result = await validateCode({ code, subtotal });
+      if (result.valid) {
+        promo = { code, discount: result.discountAmount };
+        setPromoMsg(`Applied — you save ${formatPrice(result.discountAmount)}.`, true);
+        promoInput.disabled = true;
+      } else {
+        promo = null;
+        setPromoMsg(result.message, false);
+      }
+    } finally {
+      promoApplyBtn.disabled = false;
+      promoApplyBtn.textContent = 'Apply';
+      paintTotals();
+    }
+  });
+
+  promoRemoveBtn.addEventListener('click', () => {
+    promo = null;
+    promoInput.disabled = false;
+    promoInput.value = '';
+    setPromoMsg(null);
+    paintTotals();
+  });
 
   function showError(field, msg) {
     const el = root.querySelector(`[data-err-${field}]`);
@@ -284,6 +358,7 @@ export async function CheckoutPage() {
           address: addrEl.value,
           note: noteEl.value,
           deliveryZone: zone,
+          discountCode: promo?.code || null,
         },
         items.map((it) => ({ productId: it.productId, qty: it.qty }))
       );
@@ -301,6 +376,13 @@ export async function CheckoutPage() {
       if (err.code === 'phone') showError('phone', err.message);
       if (err.code === 'name') showError('name', err.message);
       if (err.code === 'address') showError('address', err.message);
+      if (err.code === 'discount') {
+        // Code became invalid between apply and submit (e.g., usage cap hit). Reset and let user retry.
+        promo = null;
+        promoInput.disabled = false;
+        setPromoMsg(err.message, false);
+        paintTotals();
+      }
       submitBtn.disabled = false;
       submitBtn.textContent = 'Place order';
     }

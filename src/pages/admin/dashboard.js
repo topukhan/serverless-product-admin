@@ -6,176 +6,373 @@ import { formatPrice } from '../../services/products.js';
 import { DateRange } from '../../components/date-range.js';
 import { escapeHtml } from '../../lib/dom.js';
 
+const STATUS_KEYS = ['pending', 'approved', 'shipped', 'delivered', 'cancelled', 'returned'];
+const REVENUE_KEYS = ['approved', 'delivered']; // money the shop has earned/locked-in
+
 export async function AdminDashboard() {
   const root = document.createElement('section');
   root.className = 'p-6 sm:p-8';
 
   const user = await getUser();
+  const greeting = greetingFor(user);
 
   let currentRange = { from: null, to: null };
 
   root.innerHTML = `
-    <header class="mb-6 flex items-end justify-between flex-wrap gap-3">
+    <header class="mb-6 flex items-end justify-between flex-wrap gap-4">
       <div>
         <h1 class="text-2xl sm:text-3xl font-bold tracking-tight">Dashboard</h1>
-        <p class="muted text-sm mt-1">
-          Signed in as <span class="font-medium">${escapeHtml(user?.email || '—')}</span>
-        </p>
+        <p class="muted text-sm mt-1">${escapeHtml(greeting)}</p>
       </div>
-      <a href="#/" class="btn btn-ghost text-sm">View public site →</a>
+      <div class="flex items-center gap-2 flex-wrap">
+        <div data-date></div>
+        <a href="#/admin/orders/new" class="btn btn-primary text-sm shrink-0">+ New order</a>
+      </div>
     </header>
 
-    <div class="card p-4 sm:p-5 mb-6 flex flex-wrap items-center gap-4 justify-between">
-      <div>
-        <div class="text-sm font-medium">Order metrics</div>
-        <div class="text-xs muted mt-0.5">Filter the cards by date range.</div>
+    <div data-kpis class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 mb-5"></div>
+
+    <div data-pipeline class="mb-5"></div>
+
+    <div class="grid gap-4 lg:grid-cols-3 items-start">
+      <section data-recent class="card p-5 sm:p-6 lg:col-span-2"></section>
+      <div class="grid gap-4">
+        <section data-low-stock class="card p-5 sm:p-6"></section>
+        <section data-catalog   class="card p-5 sm:p-6"></section>
       </div>
-      <div data-date></div>
-    </div>
-
-    <div data-cards class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3"></div>
-
-    <div class="mt-8 grid gap-6 lg:grid-cols-2">
-      <div data-low-stock class="card p-5 sm:p-6"></div>
-      <div data-counts class="card p-5 sm:p-6"></div>
     </div>
   `;
 
-  const dateSlot = root.querySelector('[data-date]');
-  const cardsEl  = root.querySelector('[data-cards]');
-  const lowEl    = root.querySelector('[data-low-stock]');
-  const countsEl = root.querySelector('[data-counts]');
+  const dateSlot   = root.querySelector('[data-date]');
+  const kpisEl     = root.querySelector('[data-kpis]');
+  const pipelineEl = root.querySelector('[data-pipeline]');
+  const recentEl   = root.querySelector('[data-recent]');
+  const lowEl      = root.querySelector('[data-low-stock]');
+  const catEl      = root.querySelector('[data-catalog]');
 
   const dr = DateRange({
     initial: 'last_30',
-    onChange: ({ from, to }) => {
-      currentRange = { from, to };
-      reloadCards();
-    },
+    onChange: (r) => { currentRange = r; reloadOrderViews(); },
   });
   dateSlot.appendChild(dr.el);
   currentRange = dr.getValue();
 
-  /* Static side panels (don't depend on the date filter). */
-  Promise.all([
-    supabase.from('products').select('id, name, stock').order('stock', { ascending: true }).limit(5),
-    supabase.from('products').select('*', { count: 'exact', head: true }),
-    supabase.from('categories').select('*', { count: 'exact', head: true }),
-    supabase.from('reviews').select('*', { count: 'exact', head: true }),
-    supabase.from('questions').select('*', { count: 'exact', head: true }),
-  ]).then(([{ data: lowStock }, products, categories, reviews, questions]) => {
-    lowEl.innerHTML = `
-      <div class="flex items-center justify-between">
-        <h2 class="font-semibold">Low stock</h2>
-        <a href="#/admin/products" class="text-xs muted hover:underline">Manage →</a>
-      </div>
-      <div class="mt-4">
-        ${(lowStock || []).length === 0
-          ? `<p class="text-sm muted">No products yet.</p>`
-          : `<ul class="divide-y" style="border-color: var(--color-border)">
-               ${(lowStock || []).map(lowStockRow).join('')}
-             </ul>`}
-      </div>`;
+  // Side panels never depend on the date filter — load once.
+  loadCatalogPanels(lowEl, catEl);
 
-    countsEl.innerHTML = `
-      <div class="flex items-center justify-between">
-        <h2 class="font-semibold">Catalog</h2>
-      </div>
-      <dl class="mt-4 grid grid-cols-2 gap-3 text-sm">
-        ${miniCount('Products',   products.count   ?? 0, '#/admin/products')}
-        ${miniCount('Categories', categories.count ?? 0, '#/admin/categories')}
-        ${miniCount('Reviews',    reviews.count    ?? 0, '#/admin/reviews')}
-        ${miniCount('Questions',  questions.count  ?? 0, '#/admin/questions')}
-      </dl>`;
-  }).catch(() => {});
+  await reloadOrderViews();
 
-  await reloadCards();
-
-  async function reloadCards() {
-    cardsEl.innerHTML = `<div class="muted text-sm col-span-full">Loading…</div>`;
+  async function reloadOrderViews() {
+    kpisEl.innerHTML     = skeletonGrid(3);
+    pipelineEl.innerHTML = skeletonBar();
+    recentEl.innerHTML   = `<h2 class="font-semibold">Recent orders</h2>
+                            <p class="muted text-sm mt-2">Loading…</p>`;
     try {
-      const stats = await getDashboardStats(currentRange);
-      const by = stats.by_status || {};
-      const params = new URLSearchParams();
-      if (currentRange.from) params.set('from', currentRange.from);
-      if (currentRange.to)   params.set('to', currentRange.to);
-      const qs = params.toString();
-      const linkFor = (status) => `#/admin/orders?${qs ? qs + '&' : ''}status=${status}`;
-
-      const tiles = [
-        ['approved',  'Approved orders'],
-        ['delivered', 'Delivered orders'],
-        ['cancelled', 'Cancelled orders'],
-      ].map(([key, label]) =>
-        statTile(label, by[key], STATUS_META[key], linkFor(key))
-      );
-      const secondary = [
-        ['pending',  'Pending'],
-        ['shipped',  'Shipped'],
-        ['returned', 'Returned'],
-      ].map(([key, label]) => smallTile(label, by[key], STATUS_META[key], linkFor(key)));
-
-      cardsEl.innerHTML = tiles.join('') + secondary.join('');
+      const [stats, prior, recent] = await Promise.all([
+        getDashboardStats(currentRange),
+        getDashboardStats(priorRange(currentRange)),
+        fetchRecentOrders(),
+      ]);
+      kpisEl.innerHTML     = kpiCards(stats, prior).join('');
+      pipelineEl.replaceChildren(pipelineBar(stats, currentRange));
+      recentEl.replaceChildren(recentOrdersPanel(recent));
     } catch (err) {
-      cardsEl.innerHTML = `
-        <div class="col-span-full p-4 rounded-lg" style="background:#fef2f2;color:#991b1b">
-          ${escapeHtml(err.message || 'Failed to load stats')}
-        </div>`;
+      kpisEl.innerHTML = errorBlock(err.message || 'Failed to load stats');
+      pipelineEl.innerHTML = '';
+      recentEl.innerHTML = '';
     }
   }
 
   return root;
 }
 
-function statTile(label, slice, meta, href) {
-  const count = slice?.count || 0;
-  const total = Number(slice?.total || 0);
+/* ---------- KPI cards ---------- */
+
+function kpiCards(stats, prior) {
+  const by = stats.by_status || {};
+  const byPrior = prior.by_status || {};
+
+  const revenue      = sumTotals(by, REVENUE_KEYS);
+  const revenuePrior = sumTotals(byPrior, REVENUE_KEYS);
+  const orders       = sumCounts(by, STATUS_KEYS);
+  const ordersPrior  = sumCounts(byPrior, STATUS_KEYS);
+  const avg          = orders ? revenue / orders : 0;
+  const avgPrior     = ordersPrior ? revenuePrior / ordersPrior : 0;
+
+  return [
+    kpi('Revenue',     formatPrice(revenue), delta(revenue, revenuePrior), 'Approved + delivered'),
+    kpi('Orders',      String(orders),       delta(orders, ordersPrior),   'In selected range'),
+    kpi('Avg. order',  formatPrice(avg),     delta(avg, avgPrior),         'Revenue ÷ orders'),
+  ];
+}
+
+function kpi(label, value, deltaInfo, sub) {
+  const arrow = deltaInfo.dir === 'up' ? '↑' : deltaInfo.dir === 'down' ? '↓' : '·';
+  const tone  = deltaInfo.dir === 'up' ? '#15803d'
+              : deltaInfo.dir === 'down' ? '#b91c1c'
+              : 'var(--color-text-muted, var(--color-text))';
   return `
-    <a href="${href}" class="card p-5 hover:shadow-md transition block">
-      <div class="flex items-center justify-between">
-        <span class="text-xs uppercase tracking-wider muted">${escapeHtml(label)}</span>
-        <span class="inline-block w-2.5 h-2.5 rounded-full"
-              style="background:${meta.tone}"></span>
+    <div class="card p-5 relative overflow-hidden">
+      <div class="absolute inset-y-0 right-0 w-24 opacity-[0.06]"
+           style="background:linear-gradient(135deg, transparent, var(--color-primary))"></div>
+      <div class="relative">
+        <div class="text-xs uppercase tracking-wider muted">${escapeHtml(label)}</div>
+        <div class="mt-2 text-3xl font-semibold leading-none">${escapeHtml(value)}</div>
+        <div class="mt-3 flex items-center gap-2 text-xs">
+          <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-medium"
+                style="color:${tone}; background:color-mix(in srgb, ${tone} 12%, transparent)">
+            ${arrow} ${deltaInfo.label}
+          </span>
+          <span class="muted">${escapeHtml(sub)}</span>
+        </div>
       </div>
-      <div class="mt-3 text-2xl font-semibold" style="color:var(--color-primary)">
-        ${formatPrice(total)}
-      </div>
-      <div class="mt-1 text-xs muted">${count} order${count === 1 ? '' : 's'}</div>
-    </a>
+    </div>
   `;
 }
 
-function smallTile(label, slice, meta, href) {
-  const count = slice?.count || 0;
-  return `
-    <a href="${href}" class="card p-4 flex items-center justify-between hover:shadow-sm transition">
-      <div class="flex items-center gap-2">
-        <span class="inline-block w-2 h-2 rounded-full" style="background:${meta.tone}"></span>
-        <span class="text-sm">${escapeHtml(label)}</span>
+function delta(curr, prior) {
+  if (!Number.isFinite(curr) || !Number.isFinite(prior)) return { dir: 'flat', label: '—' };
+  if (prior === 0 && curr === 0) return { dir: 'flat', label: '0%' };
+  if (prior === 0)               return { dir: 'up',   label: 'new' };
+  const pct = ((curr - prior) / prior) * 100;
+  if (Math.abs(pct) < 0.5)       return { dir: 'flat', label: '0%' };
+  return { dir: pct > 0 ? 'up' : 'down', label: `${pct > 0 ? '+' : ''}${pct.toFixed(1)}%` };
+}
+
+/* ---------- Pipeline bar ---------- */
+
+function pipelineBar(stats, range) {
+  const by = stats.by_status || {};
+  const total = sumCounts(by, STATUS_KEYS);
+
+  const wrap = document.createElement('section');
+  wrap.className = 'card p-5 sm:p-6';
+
+  const header = `
+    <div class="flex items-center justify-between mb-4 flex-wrap gap-2">
+      <div>
+        <h2 class="font-semibold">Order pipeline</h2>
+        <p class="muted text-xs mt-0.5">${total} order${total === 1 ? '' : 's'} in this range</p>
       </div>
-      <div class="text-sm font-semibold">${count}</div>
-    </a>
+      <a href="#/admin/orders" class="text-xs muted hover:underline">All orders →</a>
+    </div>`;
+
+  if (total === 0) {
+    wrap.innerHTML = header + `<p class="muted text-sm">No orders in this range.</p>`;
+    return wrap;
+  }
+
+  const segments = STATUS_KEYS
+    .map((key) => ({ key, count: by[key]?.count || 0, meta: STATUS_META[key] }))
+    .filter((s) => s.count > 0);
+
+  const qs = rangeQueryString(range);
+  const linkFor = (status) => `#/admin/orders?${qs ? qs + '&' : ''}status=${status}`;
+
+  const bar = `
+    <div class="flex h-2.5 rounded-full overflow-hidden"
+         style="background:color-mix(in srgb, var(--color-text) 8%, transparent)">
+      ${segments.map((s) => `
+        <a href="${linkFor(s.key)}" title="${escapeHtml(s.meta.label)}: ${s.count}"
+           style="background:${s.meta.tone}; flex: ${s.count} 0 0%"
+           aria-label="${escapeHtml(s.meta.label)}: ${s.count}"></a>
+      `).join('')}
+    </div>
+    <ul class="mt-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+      ${STATUS_KEYS.map((key) => {
+        const m = STATUS_META[key];
+        const count = by[key]?.count || 0;
+        return `
+          <li>
+            <a href="${linkFor(key)}" class="block group">
+              <div class="flex items-center gap-1.5">
+                <span class="inline-block w-2 h-2 rounded-full" style="background:${m.tone}"></span>
+                <span class="text-xs uppercase tracking-wider muted group-hover:underline">${escapeHtml(m.label)}</span>
+              </div>
+              <div class="mt-0.5 text-lg font-semibold">${count}</div>
+            </a>
+          </li>`;
+      }).join('')}
+    </ul>
   `;
+
+  wrap.innerHTML = header + bar;
+  return wrap;
+}
+
+/* ---------- Recent orders ---------- */
+
+async function fetchRecentOrders() {
+  const { data } = await supabase
+    .from('orders')
+    .select('id, order_number, customer_name, total_amount, status, placed_at')
+    .order('placed_at', { ascending: false })
+    .limit(6);
+  return data || [];
+}
+
+function recentOrdersPanel(rows) {
+  const wrap = document.createElement('div');
+  if (rows.length === 0) {
+    wrap.innerHTML = `
+      <div class="flex items-center justify-between">
+        <h2 class="font-semibold">Recent orders</h2>
+        <a href="#/admin/orders" class="text-xs muted hover:underline">All →</a>
+      </div>
+      <p class="muted text-sm mt-3">No orders yet.</p>`;
+    return wrap;
+  }
+
+  wrap.innerHTML = `
+    <div class="flex items-center justify-between mb-3">
+      <h2 class="font-semibold">Recent orders</h2>
+      <a href="#/admin/orders" class="text-xs muted hover:underline">All →</a>
+    </div>
+    <ul class="divide-y" style="border-color:var(--color-border)">
+      ${rows.map(recentOrderRow).join('')}
+    </ul>
+  `;
+  return wrap;
+}
+
+function recentOrderRow(o) {
+  const meta = STATUS_META[o.status] || STATUS_META.pending;
+  return `
+    <li>
+      <a href="#/admin/orders/${o.id}"
+         class="flex items-center gap-3 py-3 group hover:bg-[color:var(--color-primary-soft)]
+                -mx-3 px-3 rounded-md transition">
+        <div class="flex-1 min-w-0">
+          <div class="flex items-center gap-2">
+            <span class="font-mono text-sm font-semibold">${escapeHtml(o.order_number)}</span>
+            <span class="text-[11px] font-medium px-1.5 py-0.5 rounded-full"
+                  style="background:${meta.bg}; color:${meta.tone}">${escapeHtml(meta.label)}</span>
+          </div>
+          <div class="text-xs muted mt-0.5 line-clamp-1">
+            ${escapeHtml(o.customer_name || '—')} · ${timeAgo(o.placed_at)}
+          </div>
+        </div>
+        <div class="text-sm font-semibold shrink-0">${formatPrice(o.total_amount)}</div>
+      </a>
+    </li>
+  `;
+}
+
+/* ---------- Catalog side panels ---------- */
+
+async function loadCatalogPanels(lowEl, catEl) {
+  try {
+    const [{ data: lowStock }, products, categories, reviews, questions] = await Promise.all([
+      supabase.from('products').select('id, name, stock').order('stock', { ascending: true }).limit(5),
+      supabase.from('products').select('*',   { count: 'exact', head: true }),
+      supabase.from('categories').select('*', { count: 'exact', head: true }),
+      supabase.from('reviews').select('*',    { count: 'exact', head: true }),
+      supabase.from('questions').select('*',  { count: 'exact', head: true }),
+    ]);
+
+    lowEl.innerHTML = `
+      <div class="flex items-center justify-between mb-3">
+        <h2 class="font-semibold">Low stock</h2>
+        <a href="#/admin/products" class="text-xs muted hover:underline">Manage →</a>
+      </div>
+      ${(lowStock || []).length === 0
+        ? `<p class="text-sm muted">No products yet.</p>`
+        : `<ul class="divide-y" style="border-color:var(--color-border)">
+             ${(lowStock || []).map(lowStockRow).join('')}
+           </ul>`}`;
+
+    catEl.innerHTML = `
+      <h2 class="font-semibold mb-3">Catalog</h2>
+      <dl class="grid grid-cols-2 gap-2.5 text-sm">
+        ${miniCount('Products',   products.count   ?? 0, '#/admin/products')}
+        ${miniCount('Categories', categories.count ?? 0, '#/admin/categories')}
+        ${miniCount('Reviews',    reviews.count    ?? 0, '#/admin/reviews')}
+        ${miniCount('Questions',  questions.count  ?? 0, '#/admin/questions')}
+      </dl>`;
+  } catch { /* non-fatal */ }
 }
 
 function miniCount(label, value, href) {
   return `
     <a href="${href}" class="rounded-md p-3 hover:shadow-sm transition block"
-       style="background:var(--color-bg)">
-      <div class="text-xs uppercase tracking-wider muted">${label}</div>
+       style="background:var(--color-bg); border:1px solid var(--color-border)">
+      <div class="text-[11px] uppercase tracking-wider muted">${label}</div>
       <div class="text-xl font-semibold mt-0.5">${value}</div>
-    </a>
-  `;
+    </a>`;
 }
 
 function lowStockRow(p) {
-  const tone = p.stock <= 0
-    ? 'color:#b91c1c'
-    : p.stock < 5 ? 'color:#92400e' : 'color: var(--color-muted)';
+  const tone = p.stock <= 0 ? '#b91c1c'
+             : p.stock < 5  ? '#92400e'
+             : 'var(--color-text-muted, var(--color-text))';
   return `
     <li class="py-2.5 flex items-center justify-between">
-      <a href="#/admin/products" class="text-sm hover:underline">${escapeHtml(p.name)}</a>
-      <span class="text-xs font-medium" style="${tone}">${p.stock} in stock</span>
-    </li>
-  `;
+      <a href="#/admin/products" class="text-sm hover:underline line-clamp-1 pr-3">${escapeHtml(p.name)}</a>
+      <span class="text-xs font-medium shrink-0" style="color:${tone}">${p.stock} in stock</span>
+    </li>`;
+}
+
+/* ---------- helpers ---------- */
+
+function sumCounts(by, keys) {
+  return keys.reduce((s, k) => s + (by[k]?.count || 0), 0);
+}
+function sumTotals(by, keys) {
+  return keys.reduce((s, k) => s + Number(by[k]?.total || 0), 0);
+}
+
+function priorRange({ from, to }) {
+  const t = to ? new Date(to) : new Date();
+  const f = from ? new Date(from) : new Date(t.getTime() - 30 * 86400e3);
+  const len = t.getTime() - f.getTime();
+  return {
+    from: new Date(f.getTime() - len).toISOString(),
+    to:   f.toISOString(),
+  };
+}
+
+function rangeQueryString({ from, to }) {
+  const p = new URLSearchParams();
+  if (from) p.set('from', from);
+  if (to)   p.set('to', to);
+  return p.toString();
+}
+
+function timeAgo(iso) {
+  const sec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
+  if (sec < 60)         return 'just now';
+  if (sec < 3600)       return `${Math.floor(sec / 60)}m ago`;
+  if (sec < 86400)      return `${Math.floor(sec / 3600)}h ago`;
+  if (sec < 86400 * 7)  return `${Math.floor(sec / 86400)}d ago`;
+  return new Date(iso).toLocaleDateString();
+}
+
+function greetingFor(user) {
+  const name = (user?.email || '').split('@')[0] || 'admin';
+  const h = new Date().getHours();
+  const tod = h < 5 ? 'Up late' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
+  return `${tod}, ${name}.`;
+}
+
+function skeletonGrid(n) {
+  return Array.from({ length: n }, () => `
+    <div class="card p-5">
+      <div class="h-3 w-20 rounded" style="background:var(--color-border)"></div>
+      <div class="h-7 w-24 rounded mt-3" style="background:var(--color-border)"></div>
+      <div class="h-3 w-32 rounded mt-3" style="background:var(--color-border)"></div>
+    </div>`).join('');
+}
+
+function skeletonBar() {
+  return `
+    <div class="card p-5 sm:p-6">
+      <div class="h-3 w-32 rounded" style="background:var(--color-border)"></div>
+      <div class="h-2.5 w-full rounded-full mt-4" style="background:var(--color-border)"></div>
+    </div>`;
+}
+
+function errorBlock(msg) {
+  return `<div class="col-span-full p-4 rounded-lg" style="background:#fef2f2;color:#991b1b">
+    ${escapeHtml(msg)}
+  </div>`;
 }

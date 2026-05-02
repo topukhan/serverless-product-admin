@@ -9,6 +9,8 @@ import {
   updateTheme,
   deleteTheme,
   setActiveTheme,
+  setProductCardLayout,
+  setCartButtonIcon,
 } from '../../services/admin-branding.js';
 import {
   refreshBranding,
@@ -81,6 +83,8 @@ export async function AdminBrandingPage() {
     <div data-identity></div>
     <div data-assets class="mt-8"></div>
     <div data-themes  class="mt-8"></div>
+    <div data-card-layout class="mt-8"></div>
+    <div data-cart-icon class="mt-6"></div>
   `;
 
   root.querySelector('[data-identity]').appendChild(IdentitySection(settings));
@@ -93,8 +97,234 @@ export async function AdminBrandingPage() {
       onThemesChanged: (next) => { themes = next; },
     })
   );
+  root.querySelector('[data-card-layout]').appendChild(
+    CardLayoutSection({
+      settings,
+      onChanged: (layout) => { settings.product_card_layout = layout; },
+    })
+  );
+  root.querySelector('[data-cart-icon]').appendChild(
+    CartIconSection({
+      settings,
+      onChanged: (icon) => { settings.cart_button_icon = icon; },
+    })
+  );
 
   return root;
+}
+
+/* =====================================================================
+ * Cart button icon picker — sits below the layout picker. Affects every
+ * product card variant that surfaces an icon-only add button.
+ * ===================================================================== */
+
+const CART_ICON_OPTIONS = [
+  {
+    key: 'cart',
+    label: 'Shopping cart',
+    summary: 'Clearer purchase intent. Recommended.',
+    glyph: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                 stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="9" cy="20" r="1.4"/><circle cx="18" cy="20" r="1.4"/>
+      <path d="M3 4h2l2.4 11.4a2 2 0 0 0 2 1.6h7.6a2 2 0 0 0 2-1.6L21 8H6"/>
+    </svg>`,
+  },
+  {
+    key: 'plus',
+    label: 'Plus sign',
+    summary: 'Compact, neutral. Fits dense layouts.',
+    glyph: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                 stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 5v14M5 12h14"/>
+    </svg>`,
+  },
+];
+
+function CartIconSection({ settings, onChanged }) {
+  const card = document.createElement('div');
+  card.className = 'card p-5 sm:p-6';
+  let active = (settings.cart_button_icon || 'cart');
+
+  card.innerHTML = `
+    <h2 class="font-semibold text-lg">Add-to-cart icon</h2>
+    <p class="muted text-sm mt-1 mb-4">
+      Used on the icon-only buttons in Compact and Standard layouts. Spotlight always shows the full label.
+    </p>
+    <div data-grid class="grid sm:grid-cols-2 gap-3"></div>
+  `;
+
+  const grid = card.querySelector('[data-grid]');
+
+  function paint() {
+    grid.replaceChildren(...CART_ICON_OPTIONS.map((opt) => {
+      const isActive = opt.key === active;
+      const tile = document.createElement('button');
+      tile.type = 'button';
+      tile.className = 'text-left rounded-xl p-4 transition flex items-center gap-4 focus:outline-none';
+      tile.style.cssText = `
+        background: ${isActive ? 'var(--color-primary-soft)' : 'var(--color-surface)'};
+        border: 2px solid ${isActive ? 'var(--color-primary)' : 'var(--color-border)'};
+      `;
+      tile.innerHTML = `
+        <span class="shrink-0 inline-flex items-center justify-center w-12 h-12 rounded-full"
+              style="background:var(--color-primary); color:#fff">
+          ${opt.glyph}
+        </span>
+        <div class="flex-1 min-w-0">
+          <div class="flex items-center gap-2">
+            <span class="font-semibold text-sm">${opt.label}</span>
+            ${isActive
+              ? `<span class="text-[10px] uppercase tracking-wider font-semibold px-1.5 py-0.5 rounded"
+                       style="background:var(--color-primary); color:#fff">Active</span>`
+              : ''}
+          </div>
+          <p class="muted text-xs mt-1 leading-snug">${opt.summary}</p>
+        </div>
+      `;
+      tile.addEventListener('click', async () => {
+        if (active === opt.key) return;
+        const previous = active;
+        active = opt.key;
+        paint();
+        try {
+          await setCartButtonIcon(opt.key);
+          await refreshBranding();
+          onChanged?.(opt.key);
+          showToast(`${opt.label} icon activated`, { variant: 'success' });
+        } catch (err) {
+          active = previous;
+          paint();
+          showToast(err.message || 'Save failed', { variant: 'error' });
+        }
+      });
+      return tile;
+    }));
+  }
+  paint();
+
+  return card;
+}
+
+/* =====================================================================
+ * Product card layout picker
+ * ===================================================================== */
+
+const CARD_LAYOUTS = [
+  {
+    key: 'compact',
+    label: 'Compact',
+    summary: 'Dense grid. Inline icon buttons. Best for big catalogs.',
+  },
+  {
+    key: 'standard',
+    label: 'Standard',
+    summary: 'Balanced default. Floating add-to-cart on hover.',
+  },
+  {
+    key: 'spotlight',
+    label: 'Spotlight',
+    summary: 'Editorial hero cards with full-width CTA.',
+  },
+];
+
+function CardLayoutSection({ settings, onChanged }) {
+  const card = document.createElement('div');
+  card.className = 'card p-5 sm:p-6';
+
+  let active = (settings.product_card_layout || 'standard');
+
+  card.innerHTML = `
+    <h2 class="font-semibold text-lg">Product card layout</h2>
+    <p class="muted text-sm mt-1 mb-4">
+      Pick how product cards render across the storefront. Colors stay
+      driven by your active theme palette.
+    </p>
+    <div data-grid class="grid sm:grid-cols-3 gap-3"></div>
+  `;
+
+  const grid = card.querySelector('[data-grid]');
+
+  function paint() {
+    grid.replaceChildren(...CARD_LAYOUTS.map((opt) => {
+      const isActive = opt.key === active;
+      const tile = document.createElement('button');
+      tile.type = 'button';
+      tile.dataset.layoutKey = opt.key;
+      tile.className = 'text-left rounded-xl p-4 transition focus:outline-none';
+      tile.style.cssText = `
+        background: ${isActive ? 'var(--color-primary-soft)' : 'var(--color-surface)'};
+        border: 2px solid ${isActive ? 'var(--color-primary)' : 'var(--color-border)'};
+      `;
+      tile.innerHTML = `
+        <div class="rounded-lg overflow-hidden mb-3" style="background:var(--color-bg); aspect-ratio: 4/3">
+          ${miniPreview(opt.key)}
+        </div>
+        <div class="flex items-center justify-between gap-2">
+          <span class="font-semibold text-sm">${opt.label}</span>
+          ${isActive
+            ? `<span class="text-[10px] uppercase tracking-wider font-semibold px-1.5 py-0.5 rounded"
+                       style="background:var(--color-primary); color:#fff">Active</span>`
+            : ''}
+        </div>
+        <p class="muted text-xs mt-1 leading-snug">${opt.summary}</p>
+      `;
+      tile.addEventListener('click', async () => {
+        if (active === opt.key) return;
+        const previous = active;
+        active = opt.key;
+        paint();
+        try {
+          await setProductCardLayout(opt.key);
+          await refreshBranding();
+          onChanged?.(opt.key);
+          showToast(`${opt.label} layout activated`, { variant: 'success' });
+        } catch (err) {
+          active = previous;
+          paint();
+          showToast(err.message || 'Save failed', { variant: 'error' });
+        }
+      });
+      return tile;
+    }));
+  }
+  paint();
+
+  return card;
+}
+
+// Tiny inline SVGs that hint at each layout's visual personality. They
+// stay theme-aware via currentColor + CSS vars.
+function miniPreview(key) {
+  const stroke = 'stroke:var(--color-primary); fill:none; stroke-width:1.4; stroke-linejoin:round';
+  const fill   = 'fill:var(--color-primary)';
+  const soft   = 'fill:color-mix(in srgb, var(--color-primary) 18%, transparent)';
+  if (key === 'compact') {
+    return `<svg viewBox="0 0 80 60" class="w-full h-full" preserveAspectRatio="xMidYMid meet">
+      <rect x="6"  y="6"  width="22" height="22" rx="3" style="${soft}"/>
+      <rect x="6"  y="32" width="14" height="3"  rx="1.5" style="${fill}"/>
+      <rect x="6"  y="38" width="10" height="2"  rx="1" style="${stroke}"/>
+      <rect x="33" y="6"  width="22" height="22" rx="3" style="${soft}"/>
+      <rect x="33" y="32" width="14" height="3"  rx="1.5" style="${fill}"/>
+      <rect x="33" y="38" width="10" height="2"  rx="1" style="${stroke}"/>
+      <rect x="60" y="6"  width="14" height="14" rx="3" style="${soft}"/>
+    </svg>`;
+  }
+  if (key === 'spotlight') {
+    return `<svg viewBox="0 0 80 60" class="w-full h-full" preserveAspectRatio="xMidYMid meet">
+      <rect x="20" y="6"  width="40" height="34" rx="6" style="${soft}"/>
+      <circle cx="55" cy="12" r="3" style="${fill}"/>
+      <rect x="22" y="34" width="18" height="2.5" rx="1" style="${fill}; opacity:.85"/>
+      <rect x="20" y="44" width="22" height="3" rx="1.5" style="${fill}"/>
+      <rect x="20" y="50" width="40" height="6" rx="3" style="${fill}"/>
+    </svg>`;
+  }
+  // standard
+  return `<svg viewBox="0 0 80 60" class="w-full h-full" preserveAspectRatio="xMidYMid meet">
+    <rect x="10" y="6" width="60" height="34" rx="5" style="${soft}"/>
+    <circle cx="62" cy="34" r="4" style="${fill}"/>
+    <rect x="10" y="46" width="36" height="3" rx="1.5" style="${fill}"/>
+    <rect x="10" y="52" width="20" height="2" rx="1" style="${stroke}"/>
+  </svg>`;
 }
 
 /* =====================================================================

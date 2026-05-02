@@ -2,6 +2,8 @@ import { getCart, setQty, removeFromCart, clearCart, onCartChange } from '../ser
 import { supabase } from '../services/supabase.js';
 import { formatPrice } from '../services/products.js';
 import { getFlag } from '../services/branding.js';
+import { getFeaturedCodes } from '../services/discounts.js';
+import { isCustomerLoggedIn } from '../services/customer-auth.js';
 import { confirmDialog } from '../components/dialog.js';
 import { showToast } from '../components/toast.js';
 import { escapeHtml } from '../lib/dom.js';
@@ -39,6 +41,16 @@ export async function CartPage() {
       .filter((it) => !byId.has(it.productId))
       .forEach((it) => removeFromCart(it.productId));
   }
+
+  // Featured promo codes — fetched once, rendered conditionally on each
+  // re-render based on whether the current subtotal qualifies.
+  let featuredCodes = [];
+  getFeaturedCodes().then((codes) => { featuredCodes = codes; render(); });
+
+  const promoBanner = document.createElement('div');
+  promoBanner.className = 'mb-6';
+  promoBanner.style.display = 'none';
+  root.appendChild(promoBanner);
 
   const heading = document.createElement('header');
   heading.className = 'mb-8 flex items-end justify-between flex-wrap gap-3';
@@ -94,6 +106,8 @@ export async function CartPage() {
 
     summaryEl.textContent = `${itemCount} item${itemCount === 1 ? '' : 's'}`;
 
+    paintPromoBanner(promoBanner, featuredCodes, total);
+
     list.replaceChildren(...current.map((it) => CartRow(it, byId.get(it.productId))));
 
     summary.innerHTML = `
@@ -114,7 +128,9 @@ export async function CartPage() {
         Checkout
       </a>
       <p class="mt-2 text-xs muted text-center">
-        Cash on delivery. No account needed.
+        ${isCustomerLoggedIn()
+          ? 'Cash on delivery. We\'ll save it to your orders.'
+          : 'Cash on delivery. No account needed.'}
       </p>
     `;
   }
@@ -171,6 +187,49 @@ function CartRow(item, product) {
   row.querySelector('[data-inc]').addEventListener('click', () => setQty(product.id, item.qty + 1));
   row.querySelector('[data-remove]').addEventListener('click', () => removeFromCart(product.id));
   return row;
+}
+
+// Renders a friendly banner when the current cart subtotal qualifies for one
+// or more featured codes. If multiple qualify, picks the one giving the
+// largest saving (so the customer sees the best offer they can use right now).
+function paintPromoBanner(el, codes, subtotal) {
+  if (!codes?.length || subtotal <= 0) { el.style.display = 'none'; return; }
+  const eligible = codes
+    .filter((c) => Number(subtotal) >= Number(c.min_subtotal || 0))
+    .map((c) => ({
+      ...c,
+      _saving: c.type === 'percent'
+        ? Math.round(subtotal * Number(c.value) / 100 * 100) / 100
+        : Math.min(Number(c.value), subtotal),
+    }))
+    .sort((a, b) => b._saving - a._saving);
+  if (!eligible.length) { el.style.display = 'none'; return; }
+
+  const best = eligible[0];
+  el.style.display = '';
+  el.innerHTML = `
+    <div class="rounded-lg p-4 sm:p-5 flex items-center gap-3 sm:gap-4"
+         style="background:var(--color-primary-soft);
+                border:1px solid color-mix(in srgb, var(--color-primary) 30%, transparent)">
+      <span class="shrink-0 w-9 h-9 rounded-full inline-flex items-center justify-center"
+            style="background:var(--color-primary);color:#fff">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+             stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="19" y1="5" x2="5" y2="19"/>
+          <circle cx="6.5" cy="6.5" r="2.5"/><circle cx="17.5" cy="17.5" r="2.5"/>
+        </svg>
+      </span>
+      <div class="flex-1 min-w-0 text-sm">
+        <div class="font-semibold" style="color:var(--color-text)">
+          You'll save ${formatPrice(best._saving)} with this cart
+        </div>
+        <div class="muted text-xs sm:text-[13px] mt-0.5">
+          Apply code <span class="font-mono font-semibold"
+            style="color:var(--color-primary)">${escapeHtml(best.code)}</span> at checkout${best.description ? ` — ${escapeHtml(best.description)}` : ''}.
+        </div>
+      </div>
+    </div>
+  `;
 }
 
 function emptyState() {

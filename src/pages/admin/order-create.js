@@ -6,6 +6,7 @@ import {
   searchProductsForOrder,
 } from '../../services/admin-orders.js';
 import { searchCustomers } from '../../services/admin-customers.js';
+import { validateCode } from '../../services/discounts.js';
 import { formatPrice } from '../../services/products.js';
 import { getBranding } from '../../services/branding.js';
 import { showToast } from '../../components/toast.js';
@@ -152,7 +153,20 @@ async function OrderFormPage({ mode, orderId = null }) {
 
       <aside class="card p-5 sm:p-6 lg:sticky lg:top-20 space-y-3">
         <h2 class="font-semibold">Totals</h2>
-        <dl class="text-sm space-y-2">
+        <div>
+          <label class="label">Promo code</label>
+          <div class="flex gap-2">
+            <input data-promo class="input" maxlength="40" autocomplete="off"
+                   value="${escapeHtml(existing?.discount_code_info?.code || '')}" />
+            <button type="button" data-promo-apply class="btn btn-outline shrink-0">Apply</button>
+          </div>
+          <label class="flex items-center gap-2 text-xs mt-2">
+            <input type="checkbox" data-promo-override />
+            <span class="muted">Allow inactive / expired (admin override)</span>
+          </label>
+          <p data-promo-msg class="text-xs mt-1 hidden"></p>
+        </div>
+        <dl class="text-sm space-y-2 pt-2 border-t" style="border-color:var(--color-border)">
           <div class="flex justify-between"><dt class="muted">Subtotal</dt><dd data-subtotal>৳0</dd></div>
           <div class="flex justify-between items-center gap-3">
             <dt class="muted">Discount</dt>
@@ -191,9 +205,15 @@ async function OrderFormPage({ mode, orderId = null }) {
   const discEl   = root.querySelector('[data-discount]');
   const chargeEl = root.querySelector('[data-charge]');
   const submitBtn= root.querySelector('[data-submit]');
+  const promoEl       = root.querySelector('[data-promo]');
+  const promoApplyBtn = root.querySelector('[data-promo-apply]');
+  const promoOverEl   = root.querySelector('[data-promo-override]');
+  const promoMsgEl    = root.querySelector('[data-promo-msg]');
 
   let chargeOverridden = isEdit; // don't auto-overwrite charges when editing.
   let selectedCustomerId = existing?.customer_id || null;
+  // Carry the originally-attached code on edit so save preserves it unless cleared.
+  let appliedCode = existing?.discount_code_info?.code || null;
 
   phoneEl.addEventListener('input', () => {
     const cleaned = phoneEl.value.replace(/\D/g, '');
@@ -432,6 +452,48 @@ async function OrderFormPage({ mode, orderId = null }) {
   chargeEl.addEventListener('input', () => { chargeOverridden = true; paintTotals(); });
   discEl.addEventListener('input', paintTotals);
 
+  function setPromoMsg(text, ok) {
+    if (!text) { promoMsgEl.classList.add('hidden'); promoMsgEl.textContent = ''; return; }
+    promoMsgEl.textContent = text;
+    promoMsgEl.style.color = ok ? '#166534' : '#b91c1c';
+    promoMsgEl.classList.remove('hidden');
+  }
+  promoEl.addEventListener('input', () => {
+    // Editing the field invalidates any prior auto-fill until re-applied.
+    if (promoEl.value.trim() !== (appliedCode || '')) appliedCode = null;
+  });
+  promoApplyBtn.addEventListener('click', async () => {
+    const code = promoEl.value.trim();
+    if (!code) {
+      appliedCode = null;
+      discEl.value = '0';
+      setPromoMsg(null);
+      paintTotals();
+      return;
+    }
+    promoApplyBtn.disabled = true;
+    promoApplyBtn.textContent = 'Checking…';
+    try {
+      const result = await validateCode({ code, subtotal: subtotal() });
+      if (result.valid) {
+        appliedCode = code;
+        discEl.value = String(result.discountAmount);
+        setPromoMsg(`Applied — saves ${formatPrice(result.discountAmount)}.`, true);
+      } else if (promoOverEl.checked) {
+        // Admin override: accept the code without server validation; discount must be entered manually.
+        appliedCode = code;
+        setPromoMsg('Code attached via admin override — set discount amount manually.', true);
+      } else {
+        appliedCode = null;
+        setPromoMsg(result.message, false);
+      }
+    } finally {
+      promoApplyBtn.disabled = false;
+      promoApplyBtn.textContent = 'Apply';
+      paintTotals();
+    }
+  });
+
   paintItems();
   paintTotals();
 
@@ -456,6 +518,8 @@ async function OrderFormPage({ mode, orderId = null }) {
         delivery_zone: zoneEl.value || null,
         discount_amount: Number(discEl.value) || 0,
         charge_amount: Number(chargeEl.value) || 0,
+        discount_code: appliedCode || null,
+        discount_override: promoOverEl.checked,
         items: Array.from(sel.values()).map((it) => ({ product_id: it.id, qty: it.qty })),
       };
       if (isEdit) {

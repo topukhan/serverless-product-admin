@@ -106,6 +106,22 @@ export function getFlag(name) {
   return getFlags()[name];
 }
 
+export const PRODUCT_CARD_LAYOUTS = ['compact', 'standard', 'spotlight'];
+
+// Resolves the active product card layout. Falls back to 'standard' if
+// the column hasn't been migrated or settings haven't loaded yet.
+export function getProductCardLayout() {
+  const layout = (cachedBrand?.product_card_layout || '').toLowerCase();
+  return PRODUCT_CARD_LAYOUTS.includes(layout) ? layout : 'standard';
+}
+
+export const CART_BUTTON_ICONS = ['plus', 'cart'];
+
+export function getCartButtonIcon() {
+  const icon = (cachedBrand?.cart_button_icon || '').toLowerCase();
+  return CART_BUTTON_ICONS.includes(icon) ? icon : 'cart';
+}
+
 /* =====================================================================
  * Color scheme
  *   stored value:        'light' | 'dark' | 'auto'  (default: 'auto')

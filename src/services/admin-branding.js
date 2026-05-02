@@ -138,3 +138,25 @@ export async function setActiveTheme(themeId) {
   if (error) throw error;
   return data;
 }
+
+export async function setProductCardLayout(layout) {
+  const { data, error } = await supabase
+    .from('settings')
+    .update({ product_card_layout: layout })
+    .eq('id', 1)
+    .select()
+    .single();
+  if (error) throw error;
+  return data;
+}
+
+export async function setCartButtonIcon(icon) {
+  const { data, error } = await supabase
+    .from('settings')
+    .update({ cart_button_icon: icon })
+    .eq('id', 1)
+    .select()
+    .single();
+  if (error) throw error;
+  return data;
+}
