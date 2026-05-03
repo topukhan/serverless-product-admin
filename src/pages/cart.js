@@ -1,6 +1,6 @@
 import { getCart, setQty, removeFromCart, clearCart, onCartChange } from '../services/cart.js';
 import { supabase } from '../services/supabase.js';
-import { formatPrice } from '../services/products.js';
+import { formatPrice, effectivePrice } from '../services/products.js';
 import { getFlag } from '../services/branding.js';
 import { getFeaturedCodes } from '../services/discounts.js';
 import { isCustomerLoggedIn } from '../services/customer-auth.js';
@@ -22,7 +22,7 @@ export async function CartPage() {
   const ids = items.map((i) => i.productId);
   const { data: products, error } = await supabase
     .from('products')
-    .select('id, name, price, image_url, stock')
+    .select('id, name, price, discount_price, image_url, stock')
     .in('id', ids);
 
   if (error) {
@@ -99,7 +99,7 @@ export async function CartPage() {
     }
 
     const total = current.reduce(
-      (s, it) => s + Number(byId.get(it.productId).price) * it.qty,
+      (s, it) => s + effectivePrice(byId.get(it.productId)) * it.qty,
       0
     );
     const itemCount = current.reduce((s, it) => s + it.qty, 0);
@@ -154,7 +154,12 @@ function CartRow(item, product) {
       <a href="#/product/${product.id}" class="font-medium hover:underline line-clamp-1">
         ${escapeHtml(product.name)}
       </a>
-      <div class="text-sm muted mt-0.5">${formatPrice(product.price)} each</div>
+      <div class="text-sm mt-0.5 flex items-baseline gap-1.5 flex-wrap">
+        <span class="muted">${formatPrice(effectivePrice(product))} each</span>
+        ${product.discount_price != null && Number(product.discount_price) < Number(product.price)
+          ? `<span class="text-xs muted line-through">${formatPrice(product.price)}</span>`
+          : ''}
+      </div>
       <div class="mt-3 flex items-center gap-3">
         <div class="inline-flex items-center rounded-md overflow-hidden"
              style="border: 1px solid var(--color-border)">
@@ -172,7 +177,7 @@ function CartRow(item, product) {
     </div>
     <div class="text-right">
       <div class="font-semibold" style="color: var(--color-primary)">
-        ${formatPrice(Number(product.price) * item.qty)}
+        ${formatPrice(effectivePrice(product) * item.qty)}
       </div>
       ${product.stock < item.qty
         ? `<div class="text-xs mt-1" style="color:#b45309">${

@@ -57,6 +57,16 @@ export async function getProduct(id) {
   return data;
 }
 
+// Returns the price the customer actually pays for a product. Falls back
+// to the regular price when no valid discount is set. Discount must be
+// strictly less than the regular price to apply.
+export function effectivePrice(p) {
+  const reg = Number(p?.price) || 0;
+  const disc = p?.discount_price != null ? Number(p.discount_price) : null;
+  if (disc != null && Number.isFinite(disc) && disc >= 0 && disc < reg) return disc;
+  return reg;
+}
+
 // Taka (BDT) formatter. Uses the ৳ glyph + Western-style grouping for
 // cross-browser consistency. Prices that are whole numbers render without
 // decimals; fractional prices keep two decimals.

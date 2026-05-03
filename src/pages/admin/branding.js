@@ -225,6 +225,11 @@ const CARD_LAYOUTS = [
     label: 'Spotlight',
     summary: 'Editorial hero cards with full-width CTA.',
   },
+  {
+    key: 'minimal',
+    label: 'Minimal',
+    summary: 'Flat, no-radius card. Title + price; actions on tap/hover.',
+  },
 ];
 
 function CardLayoutSection({ settings, onChanged }) {
@@ -239,7 +244,7 @@ function CardLayoutSection({ settings, onChanged }) {
       Pick how product cards render across the storefront. Colors stay
       driven by your active theme palette.
     </p>
-    <div data-grid class="grid sm:grid-cols-3 gap-3"></div>
+    <div data-grid class="grid sm:grid-cols-2 lg:grid-cols-4 gap-3"></div>
   `;
 
   const grid = card.querySelector('[data-grid]');
@@ -307,6 +312,13 @@ function miniPreview(key) {
       <rect x="33" y="32" width="14" height="3"  rx="1.5" style="${fill}"/>
       <rect x="33" y="38" width="10" height="2"  rx="1" style="${stroke}"/>
       <rect x="60" y="6"  width="14" height="14" rx="3" style="${soft}"/>
+    </svg>`;
+  }
+  if (key === 'minimal') {
+    return `<svg viewBox="0 0 80 60" class="w-full h-full" preserveAspectRatio="xMidYMid meet">
+      <rect x="14" y="6" width="52" height="32" style="${soft}"/>
+      <rect x="20" y="44" width="40" height="2.5" rx="1" style="${fill}"/>
+      <rect x="28" y="50" width="24" height="3" rx="1.5" style="fill:var(--color-accent)"/>
     </svg>`;
   }
   if (key === 'spotlight') {

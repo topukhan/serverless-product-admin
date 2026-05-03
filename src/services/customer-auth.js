@@ -162,7 +162,9 @@ function mapError(err) {
   if (m.includes('email_taken'))         return new Error('That email is already registered.');
   if (m.includes('weak_password'))       return new Error('Password must be at least 6 characters.');
   if (m.includes('invalid_phone'))       return new Error('Please enter a valid phone number.');
+  if (m.includes('invalid_email'))       return new Error('Please enter a valid email address.');
   if (m.includes('invalid_identifier'))  return new Error('Please enter a phone or email.');
+  if (m.includes('identifier_required')) return new Error('Keep at least a phone number or email on your account.');
   if (m.includes('invalid_zone'))        return new Error('Please choose a valid delivery zone.');
   if (m.includes('unauthenticated'))     return new Error('Please sign in again.');
   if (m.includes('customer_missing'))    return new Error('Customer not found.');

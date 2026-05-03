@@ -51,9 +51,11 @@ export async function AccountPage() {
                value="${escapeHtml(profile.phone || '')}" />
       </div>
       <div>
-        <label class="label">Email</label>
-        <input class="input" disabled value="${escapeHtml(profile.email || '—')}" />
-        <p class="text-xs muted mt-1">Email is the address you registered with.</p>
+        <label class="label" for="p-email">Email</label>
+        <input id="p-email" data-email type="email" class="input" maxlength="254"
+               autocomplete="email" placeholder="you@example.com"
+               value="${escapeHtml(profile.email || '')}" />
+        <p class="text-xs muted mt-1">Used for order notifications and sign-in.</p>
       </div>
     </div>
     <div>
@@ -89,6 +91,7 @@ export async function AccountPage() {
       await updateCustomerProfile({
         full_name:     card.querySelector('[data-name]').value.trim(),
         phone:         phoneEl.value.trim(),
+        email:         card.querySelector('[data-email]').value.trim(),
         address:       card.querySelector('[data-addr]').value.trim(),
         delivery_zone: card.querySelector('[data-zone]').value || null,
       });

@@ -9,8 +9,9 @@ export function AccountSubnav(active = 'profile') {
   wrap.style.borderColor = 'var(--color-border)';
 
   const tabs = [
-    { key: 'profile', href: '#/account',        label: 'Profile', badge: false },
-    { key: 'orders',  href: '#/account/orders', label: 'My orders', badge: true },
+    { key: 'profile',  href: '#/account',          label: 'Profile',   badge: false },
+    { key: 'orders',   href: '#/account/orders',   label: 'My orders', badge: true },
+    { key: 'wishlist', href: '#/account/wishlist', label: 'Wishlist',  badge: false },
   ];
 
   wrap.innerHTML = tabs.map((t) => {

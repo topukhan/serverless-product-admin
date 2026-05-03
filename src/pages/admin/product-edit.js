@@ -20,6 +20,7 @@ export async function AdminProductEdit({ id } = {}) {
     name: '',
     description: '',
     price: 0,
+    discount_price: null,
     stock: 0,
     sold_count: 0,
     display_order: 0,
@@ -101,11 +102,18 @@ export async function AdminProductEdit({ id } = {}) {
 
   /* Pricing, stock, sold */
   const pricing = section('Pricing & inventory', `
-    <div class="grid sm:grid-cols-4 gap-4">
+    <div class="grid sm:grid-cols-2 lg:grid-cols-5 gap-4">
       <div>
-        <label class="label" for="f-price">Price (৳)</label>
+        <label class="label" for="f-price">Regular price (৳)</label>
         <input id="f-price" name="price" type="number" min="0" step="0.01" required
                class="input" value="${Number(product.price) || 0}" />
+      </div>
+      <div>
+        <label class="label" for="f-discount">Discount price (৳)</label>
+        <input id="f-discount" name="discount_price" type="number" min="0" step="0.01"
+               class="input" placeholder="Optional"
+               value="${product.discount_price != null ? Number(product.discount_price) : ''}" />
+        <p class="text-[11px] muted mt-1">Leave empty for no discount.</p>
       </div>
       <div>
         <label class="label" for="f-stock">Stock</label>
@@ -182,6 +190,16 @@ export async function AdminProductEdit({ id } = {}) {
     if (!name) return showToast('Name is required.', { variant: 'error' });
 
     const price = Number(fd.get('price'));
+    const discountRaw = String(fd.get('discount_price') ?? '').trim();
+    let discount_price = discountRaw === '' ? null : Number(discountRaw);
+    if (discount_price !== null) {
+      if (!Number.isFinite(discount_price) || discount_price < 0) {
+        return showToast('Discount price must be a positive number.', { variant: 'error' });
+      }
+      if (discount_price >= price) {
+        return showToast('Discount price must be lower than the regular price.', { variant: 'error' });
+      }
+    }
     const stock = Math.max(0, parseInt(fd.get('stock'), 10) || 0);
     const sold_count    = Math.max(0, parseInt(fd.get('sold_count'),    10) || 0);
     const display_order = Math.max(0, parseInt(fd.get('display_order'), 10) || 0);
@@ -197,7 +215,7 @@ export async function AdminProductEdit({ id } = {}) {
       .filter((c) => c.checked)
       .map((c) => c.value);
 
-    const payload = { name, description, price, stock, sold_count, display_order, image_url, gallery_urls };
+    const payload = { name, description, price, discount_price, stock, sold_count, display_order, image_url, gallery_urls };
 
     const saveBtns = form.querySelectorAll('[data-save]');
     saveBtns.forEach((b) => { b.disabled = true; b.textContent = 'Saving…'; });

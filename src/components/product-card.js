@@ -1,6 +1,7 @@
 import { formatPrice } from '../services/products.js';
 import { addToCart } from '../services/cart.js';
 import { getFlag, getProductCardLayout, getCartButtonIcon } from '../services/branding.js';
+import { isWishlisted, toggleWishlist, onWishlistChange } from '../services/wishlist.js';
 import { showToast } from './toast.js';
 import { escapeHtml } from '../lib/dom.js';
 
@@ -13,6 +14,7 @@ export function ProductCard(p, opts = {}) {
   const card =
     layout === 'compact'   ? renderCompact(ctx)   :
     layout === 'spotlight' ? renderSpotlight(ctx) :
+    layout === 'minimal'   ? renderMinimal(ctx)   :
                              renderStandard(ctx);
   card.dataset.layout = layout;
   wireCardInteractions(card, ctx);
@@ -27,6 +29,15 @@ export function ProductCard(p, opts = {}) {
 function buildContext(p, opts) {
   const galleryArr = Array.isArray(p.gallery_urls) ? p.gallery_urls.filter(Boolean) : [];
   const stockNum = Number.parseInt(p.stock, 10);
+  const regular = Number.isFinite(Number(p.price)) ? Number(p.price) : 0;
+  const rawDiscount = p.discount_price;
+  const discount = rawDiscount != null && Number.isFinite(Number(rawDiscount))
+    ? Number(rawDiscount) : null;
+  // Discount only applies if it's strictly less than the regular price.
+  const hasDiscount = discount !== null && discount < regular && regular > 0;
+  const discountPct = hasDiscount
+    ? Math.ceil(((regular - discount) / regular) * 100)
+    : 0;
   return {
     p,
     name: p.name || 'Untitled',
@@ -35,7 +46,11 @@ function buildContext(p, opts) {
     primaryImage: p.image_url || null,
     hoverImage:   galleryArr[0] || null,
     imageCount:   1 + galleryArr.length,
-    price:  Number.isFinite(Number(p.price)) ? Number(p.price) : 0,
+    price:  regular,
+    discount,
+    hasDiscount,
+    discountPct,
+    salePrice: hasDiscount ? discount : regular, // what the customer pays
     stock:  Number.isFinite(stockNum) ? stockNum : null,
     sold:   Math.max(0, Number.parseInt(p.sold_count, 10) || 0),
     stats:  opts.stats,
@@ -137,6 +152,87 @@ function renderSpotlight(ctx) {
 }
 
 /* ======================================================================
+   Variant: MINIMAL — flat, square card. Pure surface bg with no border-
+   radius, just title + accent-colored price. Tapping (or hovering on
+   desktop) reveals three action icons centred over the image: wishlist,
+   add-to-cart, and view-details. Inspired by classic e-comm catalogs.
+   ====================================================================== */
+
+function renderMinimal(ctx) {
+  const card = document.createElement('article');
+  card.className = 'group relative transition';
+  card.style.background = 'var(--color-surface)';
+  card.style.border = 'none';
+  card.style.borderRadius = '0';
+  card.dataset.minimal = '1';
+
+  card.innerHTML = `
+    <a href="${ctx.href}" class="block focus:outline-none">
+      <div data-img-wrap class="relative aspect-square overflow-hidden"
+           style="background:var(--color-bg)">
+        ${ctx.primaryImage
+          ? `<img src="${ctx.primaryImage}" alt="${ctx.nameSafe}" loading="lazy"
+                  class="w-full h-full object-contain transition duration-500 group-hover:scale-[1.03]" />`
+          : `<div class="w-full h-full flex items-center justify-center muted text-sm">No image</div>`}
+        ${stockBadge(ctx, ctx.hasDiscount ? 'tr' : 'tl')}
+        ${discountBadge(ctx, 'tl')}
+        ${minimalActionsOverlay(ctx)}
+      </div>
+      <div class="px-1 pt-3 pb-1 text-center">
+        <h3 class="font-medium text-[14px] leading-snug line-clamp-2 min-h-[2.6em]"
+            style="color:var(--color-text)">${ctx.nameSafe}</h3>
+        <div class="mt-1.5 flex items-baseline justify-center gap-2 flex-wrap">
+          <span class="text-[15px] font-semibold tracking-tight"
+                style="color:var(--color-accent)">
+            ${ctx.salePrice > 0 ? formatPrice(ctx.salePrice) : '—'}
+          </span>
+          ${ctx.hasDiscount
+            ? `<span class="text-xs muted line-through">${formatPrice(ctx.price)}</span>`
+            : ''}
+        </div>
+      </div>
+    </a>
+  `;
+  return card;
+}
+
+function minimalActionsOverlay(ctx) {
+  const disabled = ctx.stock !== null && ctx.stock <= 0;
+  return `
+    <div data-actions
+         class="absolute inset-x-0 bottom-0 flex items-center justify-center gap-2 py-3
+                opacity-0 translate-y-2 pointer-events-none transition-all duration-200
+                group-hover:opacity-100 group-hover:translate-y-0 group-hover:pointer-events-auto
+                group-[.is-tapped]:opacity-100 group-[.is-tapped]:translate-y-0
+                group-[.is-tapped]:pointer-events-auto"
+         style="background:linear-gradient(to top, rgb(0 0 0 / 0.05), transparent)">
+      <button data-wishlist type="button" aria-label="Save to wishlist"
+              class="inline-flex items-center justify-center w-10 h-10 rounded-full transition hover:scale-110"
+              style="background:var(--color-surface); color:var(--color-text); box-shadow:0 2px 8px rgb(0 0 0 / 0.12)">
+        <svg data-heart width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+             stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/>
+        </svg>
+      </button>
+      <button data-add type="button" ${disabled ? 'disabled' : ''}
+              aria-label="Add ${ctx.nameSafe} to cart"
+              class="inline-flex items-center justify-center w-10 h-10 rounded-full transition hover:scale-110
+                     disabled:opacity-50 disabled:cursor-not-allowed"
+              style="background:var(--color-surface); color:var(--color-text); box-shadow:0 2px 8px rgb(0 0 0 / 0.12)">
+        ${cartIconAdd(ctx.iconChoice)}
+      </button>
+      <a href="${ctx.href}" aria-label="View details"
+         class="inline-flex items-center justify-center w-10 h-10 rounded-full transition hover:scale-110"
+         style="background:var(--color-surface); color:var(--color-text); box-shadow:0 2px 8px rgb(0 0 0 / 0.12)">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+             stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+        </svg>
+      </a>
+    </div>`;
+}
+
+/* ======================================================================
    Shared building blocks — every variant composes from these so visual
    tweaks happen in one place.
    ====================================================================== */
@@ -174,7 +270,8 @@ function imageBlock(ctx, opts) {
     ${wrap}
       ${img}
       ${hover}
-      ${stockBadge(ctx, opts.stockBadgePos)}
+      ${stockBadge(ctx, ctx.hasDiscount && opts.stockBadgePos === 'tl' ? 'tr' : opts.stockBadgePos)}
+      ${discountBadge(ctx, 'tl')}
       ${imageCountBadge(ctx, opts.countBadgePos)}
       ${opts.soldBadgeOnImage ? soldBadgeOnImage(ctx) : ''}
       ${wishlistHeart(ctx, opts.wishlistStyle)}
@@ -204,7 +301,7 @@ function imageCountBadge(ctx, position = 'br-pill') {
   if (position === 'tl-soft') {
     return badgeAt('tl',
       `<span class="text-[11px] font-medium px-2 py-0.5 rounded-full backdrop-blur-sm"
-             style="background:rgb(255 255 255 / 0.85); color:var(--color-text)">${n}</span>`);
+             style="background:rgb(255 255 255 / 0.85); color:#1f2937">${n}</span>`);
   }
   if (position === 'br-icon') {
     return badgeAt('br',
@@ -256,7 +353,7 @@ function wishlistHeart(ctx, style = 'subtle') {
     <button data-wishlist type="button" aria-label="Save to wishlist"
             class="absolute top-3 right-3 inline-flex items-center justify-center rounded-full transition
                    hover:scale-110 ${sizeClass}"
-            style="${bg}; color:var(--color-text-muted, var(--color-text))">
+            style="${bg}; color:#1f2937">
       <svg data-heart width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
            stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
         <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/>
@@ -266,10 +363,29 @@ function wishlistHeart(ctx, style = 'subtle') {
 
 function priceBlock(ctx, size = 'md') {
   const sizeClass = size === 'sm' ? 'text-base' : size === 'lg' ? 'text-xl' : 'text-lg';
+  const oldClass  = size === 'sm' ? 'text-xs'  : size === 'lg' ? 'text-sm' : 'text-[13px]';
+  if (ctx.hasDiscount) {
+    return `
+      <div class="flex items-baseline gap-2 flex-wrap">
+        <span class="${sizeClass} font-semibold tracking-tight" style="color:var(--color-primary)">
+          ${formatPrice(ctx.salePrice)}
+        </span>
+        <span class="${oldClass} muted line-through">${formatPrice(ctx.price)}</span>
+      </div>`;
+  }
   return `
     <div class="${sizeClass} font-semibold tracking-tight" style="color:var(--color-primary)">
       ${ctx.price > 0 ? formatPrice(ctx.price) : '—'}
     </div>`;
+}
+
+function discountBadge(ctx, position = 'tl') {
+  if (!ctx.hasDiscount) return '';
+  return badgeAt(position,
+    `<span class="inline-flex items-center text-[11px] font-semibold px-2 py-1 rounded-full"
+           style="background:var(--color-primary); color:#fff">
+      -${ctx.discountPct}%
+    </span>`);
 }
 
 function ratingSoldRow(ctx, opts = {}) {
@@ -364,12 +480,67 @@ function wireCardInteractions(card, ctx) {
   });
   const heart = card.querySelector('[data-wishlist]');
   if (heart) {
-    heart.addEventListener('click', (e) => {
+    const paintHeart = () => {
+      const on = isWishlisted(ctx.p.id);
+      const svg = heart.querySelector('[data-heart]');
+      if (!svg) return;
+      if (on) {
+        svg.setAttribute('fill', 'currentColor');
+        heart.style.color = 'var(--color-primary)';
+      } else {
+        svg.setAttribute('fill', 'none');
+        heart.style.color = '';
+      }
+    };
+    paintHeart();
+    const unsub = onWishlistChange(paintHeart);
+    // Best-effort: detach when card is removed from DOM.
+    new MutationObserver(() => { if (!card.isConnected) unsub(); })
+      .observe(document.body, { childList: true, subtree: true });
+
+    heart.addEventListener('click', async (e) => {
       e.preventDefault(); e.stopPropagation();
       flashHeart(heart);
-      showToast('Wishlist coming soon', { variant: 'info' });
+      try {
+        const added = await toggleWishlist(ctx.p.id);
+        showToast(added ? 'Added to wishlist' : 'Removed from wishlist',
+          { variant: added ? 'success' : 'info' });
+      } catch (err) {
+        showToast(err?.message || 'Wishlist failed', { variant: 'error' });
+      }
     });
   }
+
+  // Minimal layout: tap on the image area reveals the action overlay
+  // (instead of navigating). Subsequent tap on a revealed icon performs
+  // the action; tapping outside collapses it. Desktop hover is handled
+  // via group-hover CSS — this only applies to coarse pointers.
+  if (card.dataset.minimal === '1') {
+    const wrap = card.querySelector('[data-img-wrap]');
+    const link = card.querySelector(':scope > a');
+    if (wrap && link) {
+      wrap.addEventListener('click', (e) => {
+        if (!matchMedia('(hover: none)').matches) return;
+        if (card.classList.contains('is-tapped')) return; // let nested actions fire
+        e.preventDefault(); e.stopPropagation();
+        // Collapse any other minimal cards.
+        document.querySelectorAll('article.is-tapped[data-minimal="1"]').forEach((c) => {
+          if (c !== card) c.classList.remove('is-tapped');
+        });
+        card.classList.add('is-tapped');
+      });
+    }
+  }
+}
+
+// Global outside-tap to collapse any open minimal-card action overlays.
+if (typeof window !== 'undefined' && !window.__minimalCardTapWired) {
+  window.__minimalCardTapWired = true;
+  document.addEventListener('click', (e) => {
+    document.querySelectorAll('article.is-tapped[data-minimal="1"]').forEach((c) => {
+      if (!c.contains(e.target)) c.classList.remove('is-tapped');
+    });
+  });
 }
 
 function flashAdded(btn) {

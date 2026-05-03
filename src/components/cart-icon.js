@@ -1,12 +1,21 @@
 import { cartCount, onCartChange } from '../services/cart.js';
+import { openCartDrawer } from './cart-drawer.js';
 
 // Cart icon for the header. Shows a count badge that updates live as items
-// are added/removed anywhere in the app.
+// are added/removed anywhere in the app. Click opens the slide-in drawer.
 export function CartIcon() {
-  const a = document.createElement('a');
-  a.href = '#/cart';
+  const a = document.createElement('button');
+  a.type = 'button';
   a.className = 'btn-icon relative';
   a.setAttribute('aria-label', 'Open cart');
+  a.addEventListener('click', (e) => {
+    e.preventDefault();
+    // Don't open the drawer on top of the full cart page — it would
+    // duplicate the same UI. Tap is a no-op there.
+    const hash = location.hash || '';
+    if (hash === '#/cart' || hash.startsWith('#/cart?')) return;
+    openCartDrawer();
+  });
   a.innerHTML = `
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none"
          stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">

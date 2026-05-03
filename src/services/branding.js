@@ -14,6 +14,13 @@ const FALLBACK_BRAND = {
   delivery_label_outside_dhaka: 'Outside Dhaka',
   order_message_limit:          10,
   password_reset_url:           '',
+  // Top Call/WhatsApp bar (above header)
+  top_bar_enabled:              false,
+  top_bar_phone:                '',
+  top_bar_button_label:         '',
+  top_bar_button_url:           '',
+  // Catalog pagination
+  products_per_page:            12,
 };
 
 // Defaults for site-level feature flags. Add a key here AND in the schema
@@ -106,7 +113,7 @@ export function getFlag(name) {
   return getFlags()[name];
 }
 
-export const PRODUCT_CARD_LAYOUTS = ['compact', 'standard', 'spotlight'];
+export const PRODUCT_CARD_LAYOUTS = ['compact', 'standard', 'spotlight', 'minimal'];
 
 // Resolves the active product card layout. Falls back to 'standard' if
 // the column hasn't been migrated or settings haven't loaded yet.

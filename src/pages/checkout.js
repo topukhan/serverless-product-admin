@@ -3,7 +3,7 @@ import { supabase } from '../services/supabase.js';
 import { placeOrder } from '../services/orders.js';
 import { validateCode } from '../services/discounts.js';
 import { isCustomerLoggedIn, fetchCustomerProfile } from '../services/customer-auth.js';
-import { formatPrice } from '../services/products.js';
+import { formatPrice, effectivePrice } from '../services/products.js';
 import { getBranding } from '../services/branding.js';
 import { showToast } from '../components/toast.js';
 import { confirmDialog } from '../components/dialog.js';
@@ -53,7 +53,7 @@ export async function CheckoutPage() {
   const ids = cart.map((c) => c.productId);
   const { data: products, error } = await supabase
     .from('products')
-    .select('id, name, price, image_url, stock')
+    .select('id, name, price, discount_price, image_url, stock')
     .in('id', ids);
   if (error) {
     root.innerHTML = `
@@ -65,7 +65,7 @@ export async function CheckoutPage() {
 
   const byId = new Map(products.map((p) => [p.id, p]));
   const items = cart.filter((c) => byId.has(c.productId));
-  const subtotal = items.reduce((s, it) => s + Number(byId.get(it.productId).price) * it.qty, 0);
+  const subtotal = items.reduce((s, it) => s + effectivePrice(byId.get(it.productId)) * it.qty, 0);
 
   const brand = getBranding();
   const zoneFee = {
@@ -136,7 +136,7 @@ export async function CheckoutPage() {
             const p = byId.get(it.productId);
             return `<li class="flex justify-between gap-3">
               <span class="line-clamp-1">${escapeHtml(p.name)} × ${it.qty}</span>
-              <span class="font-medium shrink-0">${formatPrice(Number(p.price) * it.qty)}</span>
+              <span class="font-medium shrink-0">${formatPrice(effectivePrice(p) * it.qty)}</span>
             </li>`;
           }).join('')}
         </ul>

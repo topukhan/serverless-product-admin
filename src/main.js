@@ -1,6 +1,7 @@
 import './styles/main.css';
 
 import { loadBranding } from './services/branding.js';
+import { initWishlist } from './services/wishlist.js';
 import { defineRoute, startRouter, setNotFoundHandler } from './services/router.js';
 import { requireAdmin } from './services/admin-guard.js';
 import { installRouteLoader } from './components/route-loader.js';
@@ -22,6 +23,7 @@ import { ForgotPasswordPage } from './pages/forgot-password.js';
 import { AccountPage } from './pages/account.js';
 import { AccountOrdersPage } from './pages/account-orders.js';
 import { AccountOrderPage } from './pages/account-order.js';
+import { AccountWishlistPage } from './pages/account-wishlist.js';
 import { AboutPage } from './pages/about.js';
 import { ContactPage } from './pages/contact.js';
 
@@ -51,6 +53,7 @@ import { AdminFooterPage } from './pages/admin/footer.js';
 async function boot() {
   await loadBranding();
   installRouteLoader();
+  initWishlist();
 
   /* Public routes */
   defineRoute('/',                       async ()       => Layout(await HomePage()));
@@ -69,6 +72,7 @@ async function boot() {
   defineRoute('/account/orders',         async (params) => Layout(await AccountOrdersPage(params)));
   defineRoute('/account/orders/:orderNumber',
               async (params) => Layout(await AccountOrderPage(params)));
+  defineRoute('/account/wishlist',       async ()       => Layout(await AccountWishlistPage()));
 
   /* Static pages */
   defineRoute('/about',   async () => Layout(await AboutPage()));

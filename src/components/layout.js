@@ -1,6 +1,8 @@
 import { Header } from './header.js';
 import { Footer } from './footer.js';
 import { AnnouncementBar } from './announcement-bar.js';
+import { TopBar } from './top-bar.js';
+import { BottomNav } from './bottom-nav.js';
 import { mountNotices } from './notice.js';
 
 // Wraps a page node with header + footer. Pages return their own DOM,
@@ -17,6 +19,8 @@ export function Layout(pageNode) {
   const main = document.createElement('main');
   main.className = 'flex-1';
   main.appendChild(pageNode);
-  el.append(noticesTop, AnnouncementBar(), Header(), main, Footer());
+  // pb-16 lg:pb-0 keeps page content clear of the fixed mobile bottom nav.
+  el.classList.add('pb-16', 'lg:pb-0');
+  el.append(TopBar(), noticesTop, AnnouncementBar(), Header(), main, Footer(), BottomNav());
   return el;
 }

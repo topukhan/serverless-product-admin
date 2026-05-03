@@ -98,8 +98,25 @@ function Hero(p, reviews) {
           : 'No reviews yet'}
       </span>
     </div>
-    <div class="mt-6 text-3xl font-semibold tracking-tight" style="color:var(--color-primary)">
-      ${formatPrice(p.price)}
+    <div class="mt-6 flex flex-wrap items-baseline gap-3">
+      ${(() => {
+        const reg = Number(p.price) || 0;
+        const disc = p.discount_price != null ? Number(p.discount_price) : null;
+        const hasDisc = disc != null && Number.isFinite(disc) && disc < reg && reg > 0;
+        if (hasDisc) {
+          const pct = Math.ceil(((reg - disc) / reg) * 100);
+          return `
+            <span class="text-3xl font-semibold tracking-tight" style="color:var(--color-primary)">
+              ${formatPrice(disc)}
+            </span>
+            <span class="text-lg muted line-through">${formatPrice(reg)}</span>
+            <span class="text-[12px] font-semibold px-2 py-1 rounded-full"
+                  style="background:var(--color-primary); color:#fff">-${pct}%</span>`;
+        }
+        return `<span class="text-3xl font-semibold tracking-tight" style="color:var(--color-primary)">
+                  ${formatPrice(reg)}
+                </span>`;
+      })()}
     </div>
     <div class="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1">
       ${stockLabel}${soldLine}

@@ -6,10 +6,16 @@ import {
 } from '../services/branding.js';
 import {
   isCustomerLoggedIn, onCustomerAuthChange, getCachedCustomerProfile,
+  logoutCustomer,
 } from '../services/customer-auth.js';
 import { getMyUnreadMessageCount } from '../services/customer-orders.js';
+import { getWishlistIds, onWishlistChange } from '../services/wishlist.js';
+import { supabase } from '../services/supabase.js';
+import { formatPrice } from '../services/products.js';
 import { escapeHtml } from '../lib/dom.js';
 import { CartIcon } from './cart-icon.js';
+import { confirmDialog } from './dialog.js';
+import { showToast } from './toast.js';
 
 export function Header() {
   const b = getBranding();
@@ -19,33 +25,70 @@ export function Header() {
   el.style.borderBottom = '1px solid var(--color-border)';
 
   el.innerHTML = `
-    <div class="container-x h-14 flex items-center gap-2">
-      <!-- Logo + brand name -->
-      <a href="#/" class="flex items-center gap-2 group min-w-0 flex-1">
+    <div class="container-x h-14 flex items-center gap-2 sm:gap-3">
+      <!-- Logo. On mobile, name is hidden to make room for the search bar. -->
+      <a href="#/" class="flex items-center gap-2 group shrink-0">
         ${b.logo_url
-          ? `<img src="${b.logo_url}" alt="${escapeHtml(b.site_name)}" class="h-7 w-auto shrink-0" />`
-          : `<span class="inline-block w-7 h-7 rounded-md shrink-0 transition group-hover:scale-105"
+          ? `<img src="${b.logo_url}" alt="${escapeHtml(b.site_name)}" class="h-7 w-auto" />`
+          : `<span class="inline-block w-7 h-7 rounded-md transition group-hover:scale-105"
                    style="background: var(--color-primary)"></span>`
         }
-        <span class="font-semibold text-[15px] tracking-tight truncate">${escapeHtml(b.site_name)}</span>
+        <span class="hidden sm:inline font-semibold text-[15px] tracking-tight truncate">${escapeHtml(b.site_name)}</span>
       </a>
 
-      <!-- Desktop nav (hidden on mobile) -->
-      <nav class="hidden sm:flex items-center gap-1 text-sm" aria-label="Main navigation">
-        ${navLink('#/',            'Home')}
-        ${navLink('#/products',    'Products')}
-        ${navLink('#/track-order', 'Track')}
-        ${navLink('#/about',       'About')}
-        ${navLink('#/contact',     'Contact')}
-      </nav>
+      <!-- Search bar in the middle. Visible at every breakpoint, capped at
+           a comfortable width on desktop so the right-side controls have room. -->
+      <div class="flex-1 min-w-0 max-w-xl relative">
+        <div class="relative">
+          <input data-search type="search" placeholder="Search products (type 3+ chars)"
+                 autocomplete="off" enterkeyhint="search"
+                 class="w-full h-9 pl-3 pr-10 rounded-md text-sm focus:outline-none"
+                 style="background:var(--color-surface); border:1px solid var(--color-border); color:var(--color-text)" />
+          <button data-search-submit type="button" aria-label="Search"
+                  class="absolute right-0 top-0 h-9 w-9 inline-flex items-center justify-center rounded-r-md"
+                  style="background:var(--color-primary); color:#fff">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                 stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+            </svg>
+          </button>
+        </div>
+        <div data-search-dropdown
+             class="hidden absolute left-0 right-0 top-full mt-1.5 z-40 rounded-md overflow-hidden"
+             style="background:var(--color-surface); border:1px solid var(--color-border);
+                    box-shadow:0 12px 32px rgb(0 0 0 / 0.15)">
+        </div>
+      </div>
 
-      <!-- Right side. Mobile order: Account → Cart → Hamburger (theme
-           lives inside the menu). Desktop adds the theme toggle inline. -->
-      <div class="flex items-center gap-1.5 shrink-0">
-        <span data-account-slot></span>
-        <span data-cart-slot></span>
-        <button data-theme-toggle class="btn-icon hidden sm:inline-flex" aria-label="Toggle theme"></button>
-        <button data-mobile-toggle class="btn-icon sm:hidden relative" aria-label="Open menu">
+      <!-- Right side. On desktop: Shop link + Wishlist + Account + Cart icons.
+           On mobile: only the hamburger; cart/wishlist/account live in the
+           fixed bottom nav. -->
+      <div class="flex items-center gap-1 shrink-0">
+        <a href="#/products" data-link
+           class="hidden lg:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium transition
+                  hover:bg-[color:var(--color-primary-soft)]"
+           style="color:var(--color-text)">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+               stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 9.5L4 4h16l1 5.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/>
+          </svg>
+          <span>Shop</span>
+        </a>
+        <a href="#/account/wishlist" aria-label="Wishlist"
+           class="hidden lg:inline-flex btn-icon relative" data-wishlist-slot>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+               stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/>
+          </svg>
+          <span data-wishlist-badge
+                class="hidden absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full
+                       text-[10px] font-semibold text-white inline-flex items-center justify-center"
+                style="background: var(--color-primary)">0</span>
+        </a>
+        <span data-account-slot class="hidden lg:inline-flex"></span>
+        <span data-cart-slot class="hidden lg:inline-flex"></span>
+        <button data-theme-toggle class="btn-icon hidden lg:inline-flex" aria-label="Toggle theme"></button>
+        <button data-mobile-toggle class="btn-icon relative" aria-label="Open menu">
           <svg data-icon-bars width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M3 6h18M3 12h18M3 18h18"/>
@@ -58,9 +101,10 @@ export function Header() {
       </div>
     </div>
 
-    <!-- Mobile dropdown nav (sm:hidden so it only shows on mobile) -->
-    <div data-mobile-nav class="hidden sm:!hidden absolute left-0 right-0 top-full overflow-hidden"
-         style="transition: opacity 180ms ease, transform 200ms cubic-bezier(0.22,0.61,0.36,1); opacity: 0; transform: translateY(-4px); pointer-events: none;">
+    <!-- Hamburger dropdown nav. Visible at every breakpoint now that the
+         hamburger is always shown. -->
+    <div data-mobile-nav class="hidden absolute left-0 right-0 top-full"
+         style="transition: opacity 180ms ease, transform 200ms cubic-bezier(0.22,0.61,0.36,1); opacity: 0; transform: translateY(-4px); pointer-events: none; max-height: calc(100dvh - 3.5rem); overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;">
       <div class="mx-3 mt-1 mb-3 rounded-2xl overflow-hidden"
            style="background: var(--color-surface);
                   border: 1px solid var(--color-border);
@@ -72,6 +116,7 @@ export function Header() {
           <div class="mx-3 my-1.5 border-t" style="border-color:var(--color-border)"></div>
           ${mobileNavLink('#/about',       'About',    iconInfo)}
           ${mobileNavLink('#/contact',     'Contact',  iconHelp)}
+          <div data-mobile-account-slot></div>
         </nav>
         <div class="px-3 py-2 mt-1 border-t flex items-center justify-between"
              style="border-color:var(--color-border)">
@@ -174,15 +219,57 @@ export function Header() {
   // Account / sign-in slot reflects auth state. Logged out -> primary
   // "Sign in" pill; logged in -> circular avatar icon with unread dot.
   const accountSlot = el.querySelector('[data-account-slot]');
+  const mobileAccountSlot = el.querySelector('[data-mobile-account-slot]');
+
+  function paintMobileAccount() {
+    const divider = `<div class="mx-3 my-1.5 border-t" style="border-color:var(--color-border)"></div>`;
+    if (!isCustomerLoggedIn()) {
+      mobileAccountSlot.innerHTML = `
+        ${divider}
+        ${mobileNavLink('#/login', 'Sign in', iconUser)}
+      `;
+      mobileAccountSlot.querySelectorAll('a[data-link]').forEach((a) =>
+        a.addEventListener('click', closeMobileNav)
+      );
+    } else {
+      mobileAccountSlot.innerHTML = `
+        ${divider}
+        ${mobileNavLink('#/account', 'My account', iconUser)}
+        ${mobileNavLink('#/account/orders', 'My orders', iconBag)}
+        <button data-mobile-signout type="button"
+           class="w-full mx-1.5 px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-[14px] font-medium transition
+                  hover:bg-[color:var(--color-primary-soft)] text-left"
+           style="color:var(--color-text); width:calc(100% - 0.75rem)">
+          <span class="shrink-0 inline-flex items-center justify-center w-7 h-7 rounded-md"
+                style="background:var(--color-bg); color:var(--color-text-muted, var(--color-text))">
+            ${iconLogout()}
+          </span>
+          <span class="flex-1">Sign out</span>
+        </button>
+      `;
+      mobileAccountSlot.querySelectorAll('a[data-link]').forEach((a) =>
+        a.addEventListener('click', closeMobileNav)
+      );
+      mobileAccountSlot.querySelector('[data-mobile-signout]').addEventListener('click', async () => {
+        closeMobileNav();
+        const ok = await confirmDialog({
+          title: 'Sign out?', confirmText: 'Sign out', cancelText: 'Stay',
+          message: 'You can sign back in any time.',
+        });
+        if (!ok) return;
+        await logoutCustomer();
+        showToast('Signed out');
+        location.hash = '#/login';
+      });
+    }
+    updateActive();
+  }
 
   async function paintAccount() {
     if (!isCustomerLoggedIn()) {
-      accountSlot.innerHTML = `
-        <a href="#/login"
-           class="btn btn-primary text-xs sm:text-sm px-3 py-1.5 sm:px-4 sm:py-2"
-           style="border-radius:999px">
-          Sign in
-        </a>`;
+      // Sign-in lives inside the hamburger menu only — keep the top-bar
+      // slot empty so the right-side controls stay tidy.
+      accountSlot.innerHTML = '';
     } else {
       let unread = 0;
       try { unread = await getMyUnreadMessageCount(); } catch {}
@@ -204,11 +291,133 @@ export function Header() {
     updateActive();
   }
   paintAccount();
-  onCustomerAuthChange(() => paintAccount());
+  paintMobileAccount();
+  onCustomerAuthChange(() => { paintAccount(); paintMobileAccount(); });
   window.addEventListener('hashchange', paintAccount);
   window.addEventListener('unread-messages:changed', paintAccount);
 
+  wireHeaderSearch(el);
+
+  // Desktop wishlist badge.
+  const wlBadge = el.querySelector('[data-wishlist-badge]');
+  if (wlBadge) {
+    const paintWl = () => {
+      const n = getWishlistIds().length;
+      wlBadge.textContent = String(n);
+      wlBadge.classList.toggle('hidden', n === 0);
+    };
+    paintWl();
+    onWishlistChange(paintWl);
+  }
+
   return el;
+}
+
+function wireHeaderSearch(el) {
+  const input = el.querySelector('[data-search]');
+  const dropdown = el.querySelector('[data-search-dropdown]');
+  const submit = el.querySelector('[data-search-submit]');
+  if (!input || !dropdown) return;
+
+  let timer = null;
+  let lastQ = '';
+
+  function close() {
+    dropdown.classList.add('hidden');
+    dropdown.innerHTML = '';
+  }
+  function showLoading() {
+    dropdown.classList.remove('hidden');
+    dropdown.innerHTML = `<div class="p-3 text-sm muted">Searching…</div>`;
+  }
+  function showEmpty(q) {
+    dropdown.classList.remove('hidden');
+    dropdown.innerHTML = `<div class="p-3 text-sm muted">No products match "${escapeHtml(q)}".</div>`;
+  }
+
+  async function runSearch(q) {
+    if (q.length < 3) { close(); return; }
+    showLoading();
+    try {
+      const { data, error } = await supabase
+        .from('products')
+        .select('id, name, price, image_url')
+        .ilike('name', `%${q}%`)
+        .order('display_order', { ascending: true })
+        .limit(8);
+      if (error) throw error;
+      if (lastQ !== q) return; // a newer query is in flight
+      if (!data || data.length === 0) { showEmpty(q); return; }
+      dropdown.classList.remove('hidden');
+      dropdown.innerHTML = data.map((p) => searchRow(p, q)).join('');
+    } catch (err) {
+      dropdown.classList.remove('hidden');
+      dropdown.innerHTML = `<div class="p-3 text-sm" style="color:#b91c1c">Search failed.</div>`;
+    }
+  }
+
+  input.addEventListener('input', () => {
+    const q = input.value.trim();
+    lastQ = q;
+    if (timer) clearTimeout(timer);
+    if (q.length < 3) { close(); return; }
+    timer = setTimeout(() => runSearch(q), 200);
+  });
+
+  input.addEventListener('focus', () => {
+    if (input.value.trim().length >= 3 && dropdown.innerHTML) {
+      dropdown.classList.remove('hidden');
+    }
+  });
+
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { input.blur(); close(); }
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const q = input.value.trim();
+      if (q) { location.hash = `#/products?q=${encodeURIComponent(q)}`; close(); }
+    }
+  });
+
+  submit?.addEventListener('click', () => {
+    const q = input.value.trim();
+    if (q) location.hash = `#/products?q=${encodeURIComponent(q)}`;
+  });
+
+  document.addEventListener('click', (e) => {
+    if (!el.contains(e.target)) close();
+  });
+
+  // Close on route change (clicking a result navigates to #/product/:id).
+  window.addEventListener('hashchange', () => { input.value = ''; close(); });
+}
+
+function searchRow(p, q) {
+  const name = (p.name || '').toString();
+  // Highlight matching substring (case-insensitive) without injecting raw HTML.
+  const safeName = escapeHtml(name);
+  const idx = name.toLowerCase().indexOf(q.toLowerCase());
+  const labelHtml = idx >= 0
+    ? `${escapeHtml(name.slice(0, idx))}<u class="font-semibold">${escapeHtml(name.slice(idx, idx + q.length))}</u>${escapeHtml(name.slice(idx + q.length))}`
+    : safeName;
+  return `
+    <a href="#/product/${p.id}" data-search-result
+       class="flex items-center gap-3 px-3 py-2 hover:bg-[color:var(--color-primary-soft)] border-b last:border-b-0"
+       style="border-color:var(--color-border); color:var(--color-text)">
+      <span class="shrink-0 w-10 h-10 rounded overflow-hidden inline-flex items-center justify-center"
+            style="background:var(--color-bg)">
+        ${p.image_url
+          ? `<img src="${p.image_url}" alt="" class="w-full h-full object-cover" loading="lazy" />`
+          : ''}
+      </span>
+      <span class="flex-1 min-w-0">
+        <span class="block text-sm leading-snug line-clamp-1">${labelHtml}</span>
+        <span class="block text-sm font-semibold mt-0.5" style="color:var(--color-primary)">
+          ${formatPrice(p.price)}
+        </span>
+      </span>
+    </a>
+  `;
 }
 
 function initialsFromProfile(p) {
@@ -257,6 +466,8 @@ function iconBag()   { return `<svg ${NAV_ICON}><path d="M6 2L3 6v14a2 2 0 0 0 2
 function iconTruck() { return `<svg ${NAV_ICON}><rect x="1" y="3" width="15" height="13"/><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/></svg>`; }
 function iconInfo()  { return `<svg ${NAV_ICON}><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>`; }
 function iconHelp()  { return `<svg ${NAV_ICON}><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>`; }
+function iconUser()  { return `<svg ${NAV_ICON}><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`; }
+function iconLogout(){ return `<svg ${NAV_ICON}><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>`; }
 
 function sunIcon() {
   return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"

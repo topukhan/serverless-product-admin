@@ -51,6 +51,65 @@ export async function AdminSiteSettings() {
     <div data-list class="space-y-3"></div>
 
     <div class="mt-8 card p-5 sm:p-6">
+      <h2 class="font-semibold text-lg">Top contact bar</h2>
+      <p class="muted text-sm mt-1">
+        Strip rendered above the header. Show a phone number and a CTA
+        button (typically a WhatsApp / chat link).
+      </p>
+      <form data-topbar-form class="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <label class="sm:col-span-2 inline-flex items-center gap-3 cursor-pointer">
+          <input data-tb-enabled type="checkbox" class="peer sr-only"
+                 ${brand.top_bar_enabled ? 'checked' : ''} />
+          <span class="block w-11 h-6 rounded-full transition relative"
+                style="background:var(--color-border)">
+            <span class="absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow-sm transition"
+                  data-tb-dot></span>
+          </span>
+          <span class="text-sm font-medium">Show top bar</span>
+        </label>
+        <div>
+          <label class="label" for="tb-phone">Phone number</label>
+          <input id="tb-phone" data-tb-phone class="input" maxlength="32"
+                 placeholder="01XXXXXXXXX"
+                 value="${escapeHtml(brand.top_bar_phone || '')}" />
+        </div>
+        <div>
+          <label class="label" for="tb-label">Button label</label>
+          <input id="tb-label" data-tb-label class="input" maxlength="40"
+                 placeholder="CLICK FOR WHATSAPP"
+                 value="${escapeHtml(brand.top_bar_button_label || '')}" />
+        </div>
+        <div class="sm:col-span-2">
+          <label class="label" for="tb-url">Button URL</label>
+          <input id="tb-url" data-tb-url type="url" class="input" maxlength="500"
+                 placeholder="https://wa.me/8801XXXXXXXXX"
+                 value="${escapeHtml(brand.top_bar_button_url || '')}" />
+          <p class="text-xs muted mt-1">Opens in a new tab. Leave button label/URL blank to hide the button.</p>
+        </div>
+        <div class="sm:col-span-2 flex justify-end">
+          <button type="submit" class="btn btn-primary">Save top bar</button>
+        </div>
+      </form>
+    </div>
+
+    <div class="mt-8 card p-5 sm:p-6">
+      <h2 class="font-semibold text-lg">Catalog</h2>
+      <p class="muted text-sm mt-1">Pagination on the public products page.</p>
+      <form data-catalog-form class="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div>
+          <label class="label" for="ppp">Products per page</label>
+          <input id="ppp" data-ppp type="number" min="4" max="200"
+                 class="input"
+                 value="${escapeHtml(String(brand.products_per_page ?? 12))}" />
+          <p class="text-xs muted mt-1">Between 4 and 200.</p>
+        </div>
+        <div class="sm:col-span-2 flex justify-end">
+          <button type="submit" class="btn btn-primary">Save catalog</button>
+        </div>
+      </form>
+    </div>
+
+    <div class="mt-8 card p-5 sm:p-6">
       <h2 class="font-semibold text-lg">Order policy</h2>
       <p class="muted text-sm mt-1">
         Rate limit + delivery charges applied at checkout.
@@ -147,6 +206,72 @@ export async function AdminSiteSettings() {
   for (const flag of FLAG_SCHEMA) {
     list.appendChild(toggleRow(flag, !!flags[flag.key]));
   }
+
+  /* Top bar form. */
+  const tbForm = root.querySelector('[data-topbar-form]');
+  const tbCb   = tbForm.querySelector('[data-tb-enabled]');
+  const tbDot  = tbForm.querySelector('[data-tb-dot]');
+  const tbTrack = tbDot.parentElement;
+  function paintTb() {
+    if (tbCb.checked) {
+      tbTrack.style.background = 'var(--color-primary)';
+      tbDot.style.transform = 'translateX(20px)';
+    } else {
+      tbTrack.style.background = 'var(--color-border)';
+      tbDot.style.transform = 'translateX(0)';
+    }
+  }
+  paintTb();
+  tbCb.addEventListener('change', paintTb);
+  tbForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const enabled = tbCb.checked;
+    const phone   = tbForm.querySelector('[data-tb-phone]').value.trim();
+    const label   = tbForm.querySelector('[data-tb-label]').value.trim();
+    const url     = tbForm.querySelector('[data-tb-url]').value.trim();
+    const btn = tbForm.querySelector('button[type="submit"]');
+    btn.disabled = true; btn.textContent = 'Saving…';
+    try {
+      const { error } = await supabase
+        .from('settings')
+        .update({
+          top_bar_enabled:      enabled,
+          top_bar_phone:        phone || null,
+          top_bar_button_label: label || null,
+          top_bar_button_url:   url   || null,
+        })
+        .eq('id', 1);
+      if (error) throw error;
+      await refreshBranding();
+      showToast('Top bar saved', { variant: 'success' });
+    } catch (err) {
+      showToast(err.message || 'Save failed', { variant: 'error' });
+    } finally {
+      btn.disabled = false; btn.textContent = 'Save top bar';
+    }
+  });
+
+  /* Catalog (per-page) form. */
+  const catForm = root.querySelector('[data-catalog-form]');
+  catForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const ppp = Math.max(4, Math.min(200, Number(catForm.querySelector('[data-ppp]').value) || 12));
+    const btn = catForm.querySelector('button[type="submit"]');
+    btn.disabled = true; btn.textContent = 'Saving…';
+    try {
+      const { error } = await supabase
+        .from('settings')
+        .update({ products_per_page: ppp })
+        .eq('id', 1);
+      if (error) throw error;
+      await refreshBranding();
+      showToast('Catalog settings saved', { variant: 'success' });
+    } catch (err) {
+      showToast(err.message || 'Save failed', { variant: 'error' });
+    } finally {
+      btn.disabled = false; btn.textContent = 'Save catalog';
+    }
+  });
 
   /* Order policy form. */
   const ordersForm = root.querySelector('[data-orders-form]');

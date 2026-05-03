@@ -52,7 +52,7 @@ const NAV_GROUPS = [
   {
     label: 'Settings',
     items: [
-      { key: 'branding',      href: '#/admin/branding',      label: 'Theme & Branding', icon: iconPalette },
+      { key: 'branding',      href: '#/admin/branding',      label: 'Layouts & Themes', icon: iconPalette },
       { key: 'notifications', href: '#/admin/notifications', label: 'Notifications',    icon: iconBell },
       { key: 'site-settings', href: '#/admin/site-settings', label: 'Site settings',    icon: iconSliders },
     ],
