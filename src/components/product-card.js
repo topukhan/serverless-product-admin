@@ -101,7 +101,7 @@ function renderStandard(ctx) {
       ${imageBlock(ctx, {
         radius: 'rounded-xl',
         wishlistStyle: 'glass',
-        countBadgePos:  'tl-soft',
+        countBadgePos:  'none',
         stockBadgePos:  'br',
         showFloatingAdd: true,
         floatingAddIcon: ctx.iconChoice,
@@ -297,12 +297,17 @@ function stockBadge(ctx, position = 'tl') {
 }
 
 function imageCountBadge(ctx, position = 'br-pill') {
+  if (position === 'none') return '';
   if (ctx.imageCount <= 1) return '';
   const n = ctx.imageCount;
+  // When the discount badge already occupies top-left, shift the count
+  // pill one row down so the two don't collapse onto each other.
   if (position === 'tl-soft') {
-    return badgeAt('tl',
-      `<span class="text-[11px] font-medium px-2 py-0.5 rounded-full backdrop-blur-sm"
-             style="background:rgb(255 255 255 / 0.85); color:#1f2937">${n}</span>`);
+    const offsetCls = ctx.hasDiscount ? 'top-12 left-3' : 'top-3 left-3';
+    return `<span class="absolute ${offsetCls}">
+      <span class="text-[11px] font-medium px-2 py-0.5 rounded-full backdrop-blur-sm"
+            style="background:rgb(255 255 255 / 0.85); color:#1f2937">${n}</span>
+    </span>`;
   }
   if (position === 'br-icon') {
     return badgeAt('br',
