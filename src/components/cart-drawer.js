@@ -133,8 +133,10 @@ function mount() {
         <span style="color:var(--color-primary)">${formatPrice(total)}</span>
       </div>
       <div class="px-5 pb-5 pt-1 grid grid-cols-1 sm:grid-cols-2 gap-2">
-        <a href="#/cart" class="btn btn-ghost text-center uppercase tracking-wide">View cart</a>
-        <a href="#/checkout" class="btn btn-primary text-center uppercase tracking-wide">Checkout</a>
+        <a href="#/cart" data-track="drawer-view-cart"
+           class="btn btn-ghost text-center uppercase tracking-wide">View cart</a>
+        <a href="#/checkout" data-track="drawer-checkout"
+           class="btn btn-primary text-center uppercase tracking-wide">Checkout</a>
       </div>
     `;
   }

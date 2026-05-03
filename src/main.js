@@ -2,6 +2,7 @@ import './styles/main.css';
 
 import { loadBranding } from './services/branding.js';
 import { initWishlist } from './services/wishlist.js';
+import { initAnalytics } from './services/analytics.js';
 import { defineRoute, startRouter, setNotFoundHandler } from './services/router.js';
 import { requireAdmin } from './services/admin-guard.js';
 import { installRouteLoader } from './components/route-loader.js';
@@ -36,6 +37,7 @@ import { AdminCategoriesPage } from './pages/admin/categories.js';
 import { AdminReviewsPage } from './pages/admin/reviews.js';
 import { AdminQuestionsPage } from './pages/admin/questions.js';
 import { AdminSiteSettings } from './pages/admin/site-settings.js';
+import { AdminAnalyticsPage } from './pages/admin/analytics.js';
 import { AdminBrandingPage } from './pages/admin/branding.js';
 import { AdminOrdersListPage } from './pages/admin/orders-list.js';
 import { AdminOrderDetailPage } from './pages/admin/order-detail.js';
@@ -54,6 +56,8 @@ async function boot() {
   await loadBranding();
   installRouteLoader();
   initWishlist();
+  // Don't track admin sessions — admins are not customers.
+  if (!(location.hash || '').startsWith('#/admin')) initAnalytics();
 
   /* Public routes */
   defineRoute('/',                       async ()       => Layout(await HomePage()));
@@ -101,6 +105,10 @@ async function boot() {
 
   defineRoute('/admin/site-settings', async () =>
     requireAdmin(async () => AdminLayout(await AdminSiteSettings(), { active: 'site-settings' }))
+  );
+
+  defineRoute('/admin/analytics', async () =>
+    requireAdmin(async () => AdminLayout(await AdminAnalyticsPage(), { active: 'analytics' }))
   );
 
   defineRoute('/admin/categories', async () =>

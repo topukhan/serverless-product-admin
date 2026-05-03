@@ -1,5 +1,6 @@
 import { formatPrice } from '../services/products.js';
 import { addToCart } from '../services/cart.js';
+import { track } from '../services/analytics.js';
 import { getFlag, getProductCardLayout, getCartButtonIcon } from '../services/branding.js';
 import { isWishlisted, toggleWishlist, onWishlistChange } from '../services/wishlist.js';
 import { showToast } from './toast.js';
@@ -475,6 +476,7 @@ function wireCardInteractions(card, ctx) {
     btn.addEventListener('click', (e) => {
       e.preventDefault(); e.stopPropagation();
       addToCart(ctx.p.id, 1);
+      track('cart_add', { target: 'product-card', meta: { product_id: ctx.p.id, qty: 1 } });
       flashAdded(btn);
     });
   });
@@ -503,6 +505,7 @@ function wireCardInteractions(card, ctx) {
       flashHeart(heart);
       try {
         const added = await toggleWishlist(ctx.p.id);
+        track('wishlist_toggle', { meta: { product_id: ctx.p.id, added } });
         showToast(added ? 'Added to wishlist' : 'Removed from wishlist',
           { variant: added ? 'success' : 'info' });
       } catch (err) {

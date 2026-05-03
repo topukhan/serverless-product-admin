@@ -12,6 +12,7 @@ import { getMyUnreadMessageCount } from '../services/customer-orders.js';
 import { getWishlistIds, onWishlistChange } from '../services/wishlist.js';
 import { supabase } from '../services/supabase.js';
 import { formatPrice } from '../services/products.js';
+import { track } from '../services/analytics.js';
 import { escapeHtml } from '../lib/dom.js';
 import { CartIcon } from './cart-icon.js';
 import { confirmDialog } from './dialog.js';
@@ -347,6 +348,7 @@ function wireHeaderSearch(el) {
         .limit(8);
       if (error) throw error;
       if (lastQ !== q) return; // a newer query is in flight
+      track('search', { meta: { query: q, results: (data || []).length } });
       if (!data || data.length === 0) { showEmpty(q); return; }
       dropdown.classList.remove('hidden');
       dropdown.innerHTML = data.map((p) => searchRow(p, q)).join('');

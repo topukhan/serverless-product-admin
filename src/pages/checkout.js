@@ -10,6 +10,7 @@ import { confirmDialog } from '../components/dialog.js';
 import { escapeHtml } from '../lib/dom.js';
 import { pushRecentOrder } from '../lib/recent-orders.js';
 import { navigate } from '../services/router.js';
+import { track, flushAnalytics } from '../services/analytics.js';
 
 const CUSTOMER_KEY = 'checkout_customer_v1';
 
@@ -368,6 +369,14 @@ export async function CheckoutPage() {
         address: addrEl.value.trim(),
       });
       pushRecentOrder(result.order_number);
+      track('order_placed', {
+        meta: {
+          order_number: result.order_number,
+          total: result.total_amount ?? null,
+          items: items.length,
+        },
+      });
+      flushAnalytics();
       clearCart();
       navigate(`/order/${result.order_number}?fresh=1`);
     } catch (err) {

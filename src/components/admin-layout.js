@@ -50,6 +50,12 @@ const NAV_GROUPS = [
     ],
   },
   {
+    label: 'Insights',
+    items: [
+      { key: 'analytics',     href: '#/admin/analytics',     label: 'Analytics',        icon: iconChart },
+    ],
+  },
+  {
     label: 'Settings',
     items: [
       { key: 'branding',      href: '#/admin/branding',      label: 'Layouts & Themes', icon: iconPalette },
@@ -349,6 +355,12 @@ function iconPhone() { return `<svg ${ICON_BASE}>
 function iconLayout() { return `<svg ${ICON_BASE}>
   <rect x="3" y="3" width="18" height="18" rx="2"/>
   <line x1="3" y1="15" x2="21" y2="15"/>
+</svg>`; }
+function iconChart() { return `<svg ${ICON_BASE}>
+  <line x1="3" y1="20" x2="21" y2="20"/>
+  <rect x="6"  y="11" width="3" height="7"/>
+  <rect x="11" y="6"  width="3" height="12"/>
+  <rect x="16" y="14" width="3" height="4"/>
 </svg>`; }
 
 function sunIcon() {
