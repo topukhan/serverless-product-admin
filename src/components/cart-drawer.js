@@ -1,5 +1,6 @@
 import { getCart, removeFromCart, onCartChange } from '../services/cart.js';
 import { getProductsByIds, formatPrice, effectivePrice, productHref } from '../services/products.js';
+import { getVariantsByIds, effectiveVariantPrice } from '../services/variants.js';
 import { escapeHtml } from '../lib/dom.js';
 import { safeImageSrc } from '../lib/safe-url.js';
 import { userFriendlyError } from '../lib/error-service.js';
@@ -106,8 +107,12 @@ function mount() {
       body.innerHTML = `<div class="p-6 text-sm muted text-center">Loading cart…</div>`;
       const ids = items.map((i) => i.productId);
       let products = [];
+      let variants = [];
       try {
-        products = await getProductsByIds(ids);
+        [products, variants] = await Promise.all([
+          getProductsByIds(ids),
+          getVariantsByIds(items.map((i) => i.variantId).filter(Boolean)),
+        ]);
       } catch (err) {
         body.innerHTML = `
           <div class="p-6 text-center space-y-3">
@@ -120,7 +125,8 @@ function mount() {
       }
 
       const byId = new Map(products.map((p) => [p.id, p]));
-      const staleIds = [];
+      const varById = new Map(variants.map((v) => [v.id, v]));
+      const staleItems = [];
       const list = document.createElement('ul');
       list.className = 'divide-y';
       list.style.borderColor = 'var(--color-border)';
@@ -128,13 +134,14 @@ function mount() {
       let total = 0;
       for (const it of items) {
         const p = byId.get(it.productId);
-        if (!p) { staleIds.push(it.productId); continue; }
-        total += effectivePrice(p) * it.qty;
-        list.appendChild(rowFor(p, it));
+        if (!p) { staleItems.push(it); continue; }
+        const v = it.variantId ? varById.get(it.variantId) : null;
+        total += effectiveVariantPrice(p, v) * it.qty;
+        list.appendChild(rowFor(p, it, v));
       }
 
-      if (staleIds.length) {
-        staleIds.forEach((id) => removeFromCart(id));
+      if (staleItems.length) {
+        staleItems.forEach((it) => removeFromCart(it.productId, it.variantId || null));
       }
 
       if (!list.children.length) {
@@ -158,8 +165,10 @@ function mount() {
     }
   }
 
-  function rowFor(product, item) {
-    const imgSrc = safeImageSrc(product.image_url);
+  function rowFor(product, item, variant = null) {
+    const imgSrc = safeImageSrc(variant?.image_url || product.image_url);
+    const unitPrice = effectiveVariantPrice(product, variant);
+    const label = variant?.label || item.variantLabel || '';
     const href = escapeHtml(productHref(product));
     const li = document.createElement('li');
     li.className = 'flex items-start gap-3 px-5 py-3';
@@ -171,12 +180,10 @@ function mount() {
         <a href="${href}" class="font-medium leading-snug line-clamp-2 hover:underline">
           ${escapeHtml(product.name)}
         </a>
+        ${label ? `<div class="text-[11px] muted mt-0.5">${escapeHtml(label)}</div>` : ''}
         <div class="text-sm mt-1 flex items-baseline gap-1.5 flex-wrap">
           <span class="muted">${item.qty} ×</span>
-          <span class="font-semibold" style="color:var(--color-primary)">${formatPrice(effectivePrice(product))}</span>
-          ${product.discount_price != null && Number(product.discount_price) < Number(product.price)
-            ? `<span class="text-xs muted line-through">${formatPrice(product.price)}</span>`
-            : ''}
+          <span class="font-semibold" style="color:var(--color-primary)">${formatPrice(unitPrice)}</span>
         </div>
       </div>
       <button data-remove type="button" aria-label="Remove"
@@ -186,7 +193,7 @@ function mount() {
         </svg>
       </button>
     `;
-    li.querySelector('[data-remove]').addEventListener('click', () => removeFromCart(product.id));
+    li.querySelector('[data-remove]').addEventListener('click', () => removeFromCart(product.id, item.variantId || null));
     return li;
   }
 

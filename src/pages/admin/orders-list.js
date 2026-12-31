@@ -6,6 +6,8 @@ import { statusBadge, paymentStatusBadge } from '../../components/status-badge.j
 import { showToast } from '../../components/toast.js';
 import { escapeHtml } from '../../lib/dom.js';
 import { COURIER_PRESETS, computeCodDue, downloadCourierCsv } from '../../integrations/courier-csv.js';
+import { getCustomerRiskSummary } from '../../services/integrations.js';
+import { normaliseBdPhone } from '../../lib/bd-phone.js';
 
 const PAGE_SIZE = 30;
 
@@ -216,8 +218,17 @@ export async function AdminOrdersListPage(params) {
           </div>`;
       } else {
         const ids = rows.map((r) => r.id);
-        const unreadMap = await fetchUnreadMap(ids);
-        listEl.replaceChildren(...rows.map((o) => orderRow(o, unreadMap.get(o.id) || 0)));
+        const phones = rows.map((r) => r.customer_phone).filter(Boolean);
+        const [unreadMap, riskMap] = await Promise.all([
+          fetchUnreadMap(ids),
+          getCustomerRiskSummary(phones).catch(() => ({})),
+        ]);
+        listEl.replaceChildren(
+          ...rows.map((o) => {
+            const norm = normaliseBdPhone(o.customer_phone);
+            return orderRow(o, unreadMap.get(o.id) || 0, riskMap[norm] || null);
+          })
+        );
       }
       pagerEl.innerHTML = renderPager(total);
       pagerEl.querySelector('[data-prev]')?.addEventListener('click', () => {
@@ -390,7 +401,27 @@ async function fetchUnreadMap(orderIds) {
   return map;
 }
 
-function orderRow(o, unread = 0) {
+function riskBadge(risk) {
+  if (!risk || risk.risk_level === 'normal') return '';
+  if (risk.risk_level === 'high') {
+    return `<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded-full"
+                  title="${risk.cancelled} cancelled, ${risk.returned} returned, ${risk.delivered} delivered"
+                  style="background:#fee2e2;color:#991b1b">⚠ High risk (${risk.cancelled + risk.returned} fail)</span>`;
+  }
+  if (risk.risk_level === 'caution') {
+    return `<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded-full"
+                  title="${risk.cancelled} cancelled, ${risk.returned} returned, ${risk.delivered} delivered"
+                  style="background:#fef3c7;color:#92400e">Caution (${risk.cancelled + risk.returned} fail)</span>`;
+  }
+  if (risk.risk_level === 'trusted') {
+    return `<span class="text-[10px] font-medium px-1.5 py-0.5 rounded-full"
+                  title="${risk.delivered} delivered orders"
+                  style="background:#dcfce7;color:#166534">✓ Repeat (${risk.delivered})</span>`;
+  }
+  return '';
+}
+
+function orderRow(o, unread = 0, risk = null) {
   const isNew = o.status === 'pending' && !o.viewed_at;
   const row = document.createElement('a');
   row.href = `/admin/orders/${encodeURIComponent(o.id)}`;
@@ -405,6 +436,7 @@ function orderRow(o, unread = 0) {
         ${o.payment_method && o.payment_method !== 'cod' && o.payment_status
           ? paymentStatusBadge(o.payment_status)
           : ''}
+        ${riskBadge(risk)}
         ${sourceBadge(o.source)}
         ${isNew
           ? `<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded-full"

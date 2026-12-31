@@ -5,6 +5,9 @@ import {
   updateProduct,
   deleteProductImageByUrl,
 } from '../../services/admin-products.js';
+import { getProductVariants, syncProductVariants } from '../../services/variants.js';
+import { requestAiAssistant } from '../../services/integrations.js';
+import { sanitizeHtml } from '../../lib/sanitize.js';
 import { ImageUploader } from '../../components/image-uploader.js';
 import { showToast } from '../../components/toast.js';
 import { navigate } from '../../services/router.js';
@@ -35,12 +38,16 @@ export async function AdminProductEdit({ id } = {}) {
     category_ids: [],
   };
   let categories = [];
+  let variants = [];
 
   try {
     const tasks = [getAllCategories()];
-    if (isEdit) tasks.unshift(getAdminProduct(id));
+    if (isEdit) {
+      tasks.unshift(getAdminProduct(id));
+      tasks.push(getProductVariants(id, { includeInactive: true }));
+    }
     const results = await Promise.all(tasks);
-    if (isEdit) [product, categories] = results;
+    if (isEdit) [product, categories, variants] = results;
     else        [categories] = results;
   } catch (e) {
     root.innerHTML = `<div class="p-6 rounded-lg" style="background:#fef2f2;color:#991b1b">${escapeHtml(e.message)}</div>`;
@@ -88,13 +95,34 @@ export async function AdminProductEdit({ id } = {}) {
       </div>
     </div>
     <div class="mt-4">
-      <label class="label">Description</label>
+      <div class="flex items-center justify-between gap-2 flex-wrap mb-1.5">
+        <label class="label mb-0">Description</label>
+        <div class="flex items-center gap-1.5 flex-wrap">
+          <select data-ai-lang class="input text-xs py-1" style="width:auto">
+            <option value="bn">বাংলা</option>
+            <option value="both">বাংলা + EN</option>
+            <option value="en">English</option>
+          </select>
+          <button type="button" data-ai-desc class="btn btn-ghost text-xs">✨ AI Description</button>
+          <button type="button" data-ai-fb class="btn btn-ghost text-xs">✨ FB Caption</button>
+        </div>
+      </div>
       <div class="rounded-lg overflow-hidden" style="border:1px solid var(--color-border)">
         <div data-desc-editor style="min-height:200px">
           <div class="p-4 text-xs muted">Loading editor…</div>
         </div>
       </div>
       <p class="text-xs muted mt-1">Rich text supported — headings, bold, italic, lists, links.</p>
+      <div data-fb-caption-box class="hidden mt-3 p-3.5 rounded-lg space-y-2" style="background:var(--color-bg); border:1px solid var(--color-border)">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-xs font-semibold">Facebook Post Caption (AI Draft)</span>
+          <div class="flex gap-2">
+            <button type="button" data-copy-fb class="btn btn-primary text-xs py-1">Copy caption</button>
+            <button type="button" data-close-fb class="text-xs muted hover:underline">Close</button>
+          </div>
+        </div>
+        <textarea data-fb-caption-text class="input text-xs" rows="6"></textarea>
+      </div>
     </div>
     <div class="mt-4 pt-4 border-t grid sm:grid-cols-2 gap-3" style="border-color:var(--color-border)">
       <label class="flex items-center gap-2.5 text-sm cursor-pointer">
@@ -223,6 +251,165 @@ export async function AdminProductEdit({ id } = {}) {
   const catCheckboxes = cats.querySelectorAll('input[name="category"]');
   form.appendChild(cats);
 
+  /* Product Variants (Optional Size/Color/Option matrix) */
+  let variantRows = (variants || []).map((v) => ({
+    id: v.id || null,
+    label: v.label || '',
+    sku: v.sku || '',
+    price: v.price != null ? String(v.price) : '',
+    discount_price: v.discount_price != null ? String(v.discount_price) : '',
+    stock: String(v.stock ?? 0),
+    reserved_quantity: Number(v.reserved_quantity) || 0,
+    is_active: v.is_active !== false,
+  }));
+
+  const varSec = section('Variants (optional — Size / Color / Option)', `
+    <div class="flex items-center justify-between gap-2 mb-3 flex-wrap">
+      <p class="text-xs muted">
+        Leave empty for simple single-option products. When variants exist, customers pick an option and each variant tracks its own stock &amp; atomic reservation.
+      </p>
+      <button type="button" data-add-variant class="btn btn-ghost text-xs shrink-0">+ Add variant</button>
+    </div>
+    <div data-variant-list class="space-y-2.5"></div>
+  `);
+  form.appendChild(varSec);
+
+  const varListEl = varSec.querySelector('[data-variant-list]');
+
+  function syncVariantsFromDom() {
+    const domRows = Array.from(varListEl.querySelectorAll('[data-var-row]'));
+    if (!domRows.length) return;
+    variantRows = domRows.map((row) => ({
+      id: row.dataset.varId || null,
+      label: row.querySelector('[data-v-label]').value,
+      sku: row.querySelector('[data-v-sku]').value,
+      price: row.querySelector('[data-v-price]').value,
+      discount_price: row.querySelector('[data-v-disc]').value,
+      stock: row.querySelector('[data-v-stock]').value,
+      reserved_quantity: Number(row.dataset.varReserved) || 0,
+      is_active: row.querySelector('[data-v-active]').checked,
+    }));
+  }
+
+  function paintVariants() {
+    if (variantRows.length === 0) {
+      varListEl.innerHTML = `<p class="text-xs muted py-2">No variants configured — using base product stock &amp; price.</p>`;
+      return;
+    }
+    varListEl.replaceChildren(...variantRows.map((v, idx) => {
+      const row = document.createElement('div');
+      row.dataset.varRow = '';
+      if (v.id) row.dataset.varId = v.id;
+      row.dataset.varReserved = String(v.reserved_quantity || 0);
+      row.className = 'p-3 rounded-lg grid sm:grid-cols-6 gap-2 items-end';
+      row.style.cssText = 'background:var(--color-bg); border:1px solid var(--color-border)';
+      row.innerHTML = `
+        <div class="sm:col-span-2">
+          <label class="label text-[11px]">Option label *</label>
+          <input data-v-label class="input text-xs" maxlength="80" placeholder="e.g. Large / Black" value="${escapeHtml(v.label)}" />
+        </div>
+        <div>
+          <label class="label text-[11px]">SKU</label>
+          <input data-v-sku class="input text-xs font-mono" maxlength="40" placeholder="Optional" value="${escapeHtml(v.sku)}" />
+        </div>
+        <div>
+          <label class="label text-[11px]">Price (৳)</label>
+          <input data-v-price type="number" min="0" step="0.01" class="input text-xs" placeholder="Base" value="${escapeHtml(v.price)}" />
+        </div>
+        <div>
+          <label class="label text-[11px]">Discount (৳)</label>
+          <input data-v-disc type="number" min="0" step="0.01" class="input text-xs" placeholder="None" value="${escapeHtml(v.discount_price)}" />
+        </div>
+        <div>
+          <label class="label text-[11px]">Stock ${v.reserved_quantity > 0 ? `(${v.reserved_quantity} res)` : ''}</label>
+          <input data-v-stock type="number" min="0" step="1" class="input text-xs" value="${escapeHtml(v.stock)}" />
+        </div>
+        <div class="sm:col-span-6 flex items-center justify-between pt-1">
+          <label class="inline-flex items-center gap-1.5 text-xs cursor-pointer">
+            <input data-v-active type="checkbox" ${v.is_active ? 'checked' : ''} />
+            <span>Active on storefront</span>
+          </label>
+          <button type="button" data-rm-var class="text-xs hover:underline" style="color:#b91c1c">Remove variant</button>
+        </div>
+      `;
+      row.querySelector('[data-rm-var]').addEventListener('click', () => {
+        syncVariantsFromDom();
+        variantRows.splice(idx, 1);
+        paintVariants();
+      });
+      return row;
+    }));
+  }
+  paintVariants();
+
+  varSec.querySelector('[data-add-variant]').addEventListener('click', () => {
+    syncVariantsFromDom();
+    variantRows.push({ id: null, label: '', sku: '', price: '', discount_price: '', stock: '10', reserved_quantity: 0, is_active: true });
+    paintVariants();
+  });
+
+  /* Wire AI Description & Facebook Caption buttons */
+  const aiLangEl = basic.querySelector('[data-ai-lang]');
+  const aiDescBtn = basic.querySelector('[data-ai-desc]');
+  const aiFbBtn = basic.querySelector('[data-ai-fb]');
+  const fbBox = basic.querySelector('[data-fb-caption-box]');
+  const fbText = basic.querySelector('[data-fb-caption-text]');
+
+  aiDescBtn?.addEventListener('click', async () => {
+    const prodName = form.querySelector('#f-name')?.value?.trim();
+    if (!prodName) return showToast('Enter a product name first.', { variant: 'error' });
+    aiDescBtn.disabled = true; aiDescBtn.textContent = '✨ Writing…';
+    try {
+      if (!quillLoaded) await quillReady;
+      const catNames = Array.from(catCheckboxes).filter((c) => c.checked).map((c) => c.parentElement?.textContent?.trim()).filter(Boolean).join(', ');
+      const res = await requestAiAssistant('product_description', {
+        name: prodName,
+        price: form.querySelector('#f-price')?.value || 0,
+        category: catNames,
+        lang: aiLangEl.value,
+      });
+      if (quill) {
+        quill.clipboard.dangerouslyPasteHTML(sanitizeHtml(res.text));
+      }
+      showToast(`Description drafted via ${res.provider}`, { variant: 'success' });
+    } catch (err) {
+      showToast(err.message || 'AI description failed. Check Admin → Integrations.', { variant: 'error' });
+    } finally {
+      aiDescBtn.disabled = false; aiDescBtn.textContent = '✨ AI Description';
+    }
+  });
+
+  aiFbBtn?.addEventListener('click', async () => {
+    const prodName = form.querySelector('#f-name')?.value?.trim();
+    if (!prodName) return showToast('Enter a product name first.', { variant: 'error' });
+    aiFbBtn.disabled = true; aiFbBtn.textContent = '✨ Writing…';
+    try {
+      const slugVal = form.querySelector('#f-slug')?.value?.trim() || product.slug || product.id || '';
+      const res = await requestAiAssistant('facebook_caption', {
+        name: prodName,
+        price: form.querySelector('#f-price')?.value || 0,
+        discount_price: form.querySelector('#f-discount')?.value || '',
+        url: slugVal ? `${location.origin}/product/${slugVal}` : '',
+        lang: aiLangEl.value,
+      });
+      fbText.value = res.text;
+      fbBox.classList.remove('hidden');
+      showToast('Facebook caption ready!', { variant: 'success' });
+    } catch (err) {
+      showToast(err.message || 'AI caption failed. Check Admin → Integrations.', { variant: 'error' });
+    } finally {
+      aiFbBtn.disabled = false; aiFbBtn.textContent = '✨ FB Caption';
+    }
+  });
+
+  basic.querySelector('[data-copy-fb]')?.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(fbText.value);
+      showToast('Caption copied!', { variant: 'success' });
+    } catch {}
+  });
+  basic.querySelector('[data-close-fb]')?.addEventListener('click', () => fbBox.classList.add('hidden'));
+
   /* Bottom actions */
   const footer = document.createElement('div');
   footer.className = 'flex justify-end gap-2 pt-2';
@@ -290,8 +477,12 @@ export async function AdminProductEdit({ id } = {}) {
         gallery_urls,
       };
 
+      syncVariantsFromDom();
+      const validVariants = variantRows.filter((v) => v.label.trim().length > 0);
+
       if (isEdit) {
         await updateProduct(id, payload, selectedCats);
+        await syncProductVariants(id, validVariants);
         // Best-effort cleanup of replaced or cleared Supabase storage images.
         const kept = new Set([image_url, ...gallery_urls].filter(Boolean));
         for (const oldUrl of originalUrls) {
@@ -301,7 +492,10 @@ export async function AdminProductEdit({ id } = {}) {
         }
         showToast('Product updated', { variant: 'success' });
       } else {
-        await createProduct(payload, selectedCats);
+        const created = await createProduct(payload, selectedCats);
+        if (validVariants.length > 0 && created?.id) {
+          await syncProductVariants(created.id, validVariants);
+        }
         showToast('Product created', { variant: 'success' });
       }
       navigate('/admin/products');

@@ -61,6 +61,7 @@ const NAV_GROUPS = [
     items: [
       { key: 'branding',      href: '/admin/branding',      label: 'Layouts & Themes', icon: iconPalette },
       { key: 'notifications', href: '/admin/notifications', label: 'Notifications',    icon: iconBell },
+      { key: 'integrations',  href: '/admin/integrations',  label: 'Integrations & AI',icon: iconPlug },
       { key: 'site-settings', href: '/admin/site-settings', label: 'Site settings',    icon: iconSliders },
     ],
   },
@@ -315,5 +316,6 @@ function iconBook()      { return `<svg ${ICON_BASE}><path d="M4 19.5A2.5 2.5 0 
 function iconPhone()     { return `<svg ${ICON_BASE}><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>`; }
 function iconLayout()    { return `<svg ${ICON_BASE}><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="15" x2="21" y2="15"/></svg>`; }
 function iconChart()     { return `<svg ${ICON_BASE}><line x1="3" y1="20" x2="21" y2="20"/><rect x="6" y="11" width="3" height="7"/><rect x="11" y="6" width="3" height="12"/><rect x="16" y="14" width="3" height="4"/></svg>`; }
+function iconPlug()      { return `<svg ${ICON_BASE}><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>`; }
 function sunIcon()       { return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>`; }
 function moonIcon()      { return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`; }

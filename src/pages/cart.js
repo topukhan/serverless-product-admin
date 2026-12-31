@@ -1,5 +1,6 @@
 import { getCart, setQty, removeFromCart, clearCart, onCartChange } from '../services/cart.js';
 import { getProductsByIds, formatPrice, effectivePrice, availableStock, productHref } from '../services/products.js';
+import { getVariantsByIds, availableVariantStock, effectiveVariantPrice } from '../services/variants.js';
 import { getFlag } from '../services/branding.js';
 import { getFeaturedCodes } from '../services/discounts.js';
 import { isCustomerLoggedIn } from '../services/customer-auth.js';
@@ -20,9 +21,12 @@ export async function CartPage() {
     return root;
   }
 
-  let products;
+  let products, variants;
   try {
-    products = await getProductsByIds(items.map((i) => i.productId));
+    [products, variants] = await Promise.all([
+      getProductsByIds(items.map((i) => i.productId)),
+      getVariantsByIds(items.map((i) => i.variantId).filter(Boolean)),
+    ]);
   } catch (error) {
     root.innerHTML = `
       <div class="card p-8 text-center max-w-md mx-auto">
@@ -35,8 +39,9 @@ export async function CartPage() {
   }
 
   const byId = new Map(products.map((p) => [p.id, p]));
+  const varById = new Map((variants || []).map((v) => [v.id, v]));
   const stale = items.filter((it) => !byId.has(it.productId));
-  if (stale.length) stale.forEach((it) => removeFromCart(it.productId));
+  if (stale.length) stale.forEach((it) => removeFromCart(it.productId, it.variantId || null));
 
   let featuredCodes = [];
   getFeaturedCodes().then((codes) => {
@@ -95,17 +100,22 @@ export async function CartPage() {
       return;
     }
 
-    const total = current.reduce((s, it) => s + effectivePrice(byId.get(it.productId)) * it.qty, 0);
+    const total = current.reduce((s, it) => {
+      const p = byId.get(it.productId);
+      const v = it.variantId ? varById.get(it.variantId) : null;
+      return s + effectiveVariantPrice(p, v) * it.qty;
+    }, 0);
     const itemCount = current.reduce((s, it) => s + it.qty, 0);
     const hasStockProblem = current.some((it) => {
       const p = byId.get(it.productId);
-      const avail = availableStock(p);
+      const v = it.variantId ? varById.get(it.variantId) : null;
+      const avail = v ? availableVariantStock(v) : availableStock(p);
       return avail <= 0 || it.qty > avail;
     });
 
     summaryEl.textContent = `${itemCount} item${itemCount === 1 ? '' : 's'}`;
     paintPromoBanner(promoBanner, featuredCodes, total);
-    list.replaceChildren(...current.map((it) => CartRow(it, byId.get(it.productId))));
+    list.replaceChildren(...current.map((it) => CartRow(it, byId.get(it.productId), it.variantId ? varById.get(it.variantId) : null)));
 
     summary.innerHTML = `
       <div class="text-sm font-semibold">Order summary</div>
@@ -133,9 +143,11 @@ export async function CartPage() {
   return root;
 }
 
-function CartRow(item, product) {
-  const avail = availableStock(product);
-  const imgSrc = safeImageSrc(product.image_url);
+function CartRow(item, product, variant = null) {
+  const avail = variant ? availableVariantStock(variant) : availableStock(product);
+  const unitPrice = effectiveVariantPrice(product, variant);
+  const imgSrc = safeImageSrc(variant?.image_url || product.image_url);
+  const label = variant?.label || item.variantLabel || '';
   const href = escapeHtml(productHref(product));
   const row = document.createElement('div');
   row.className = 'p-4 sm:p-5 flex items-start gap-4';
@@ -147,10 +159,9 @@ function CartRow(item, product) {
     </div>
     <div class="flex-1 min-w-0">
       <a href="${href}" class="font-medium hover:underline line-clamp-1">${escapeHtml(product.name)}</a>
+      ${label ? `<div class="mt-0.5"><span class="text-[11px] font-medium px-2 py-0.5 rounded-full" style="background:var(--color-primary-soft); color:var(--color-primary)">${escapeHtml(label)}</span></div>` : ''}
       <div class="text-sm mt-0.5 flex items-baseline gap-1.5 flex-wrap">
-        <span class="muted">${formatPrice(effectivePrice(product))} each</span>
-        ${product.discount_price != null && Number(product.discount_price) < Number(product.price)
-          ? `<span class="text-xs muted line-through">${formatPrice(product.price)}</span>` : ''}
+        <span class="muted">${formatPrice(unitPrice)} each</span>
       </div>
       <div class="mt-3 flex items-center gap-3">
         <div class="inline-flex items-center rounded-md overflow-hidden" style="border: 1px solid var(--color-border)">
@@ -162,15 +173,15 @@ function CartRow(item, product) {
       </div>
     </div>
     <div class="text-right">
-      <div class="font-semibold" style="color: var(--color-primary)">${formatPrice(effectivePrice(product) * item.qty)}</div>
+      <div class="font-semibold" style="color: var(--color-primary)">${formatPrice(unitPrice * item.qty)}</div>
       ${avail < item.qty
         ? `<div class="text-xs mt-1" style="color:#b45309">${avail <= 0 ? 'Sold out' : (getFlag('show_stock') ? `Only ${avail} available` : 'Limited stock')}</div>`
         : ''}
     </div>
   `;
-  row.querySelector('[data-dec]').addEventListener('click', () => setQty(product.id, item.qty - 1));
-  row.querySelector('[data-inc]').addEventListener('click', () => setQty(product.id, item.qty + 1));
-  row.querySelector('[data-remove]').addEventListener('click', () => removeFromCart(product.id));
+  row.querySelector('[data-dec]').addEventListener('click', () => setQty(product.id, item.qty - 1, item.variantId || null));
+  row.querySelector('[data-inc]').addEventListener('click', () => setQty(product.id, item.qty + 1, item.variantId || null));
+  row.querySelector('[data-remove]').addEventListener('click', () => removeFromCart(product.id, item.variantId || null));
   return row;
 }
 

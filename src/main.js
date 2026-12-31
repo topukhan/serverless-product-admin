@@ -205,6 +205,9 @@ async function boot() {
   defineRoute('/admin/notifications', (params) =>
     adminRoute(() => import('./pages/admin/notifications.js').then((m) => m.AdminNotificationsPage()), 'notifications', params)
   );
+  defineRoute('/admin/integrations', (params) =>
+    adminRoute(() => import('./pages/admin/integrations.js').then((m) => m.AdminIntegrationsPage()), 'integrations', params)
+  );
   defineRoute('/admin/site-settings', (params) =>
     adminRoute(() => import('./pages/admin/site-settings.js').then((m) => m.AdminSiteSettings()), 'site-settings', params)
   );

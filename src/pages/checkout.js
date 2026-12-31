@@ -1,5 +1,7 @@
 import { getCart, clearCart } from '../services/cart.js';
 import { getProductsByIds, formatPrice, effectivePrice } from '../services/products.js';
+import { getVariantsByIds, effectiveVariantPrice } from '../services/variants.js';
+import { fireServerPurchaseCapi } from '../services/integrations.js';
 import { placeOrder } from '../services/orders.js';
 import { validateCode } from '../services/discounts.js';
 import { isCustomerLoggedIn, fetchCustomerProfile } from '../services/customer-auth.js';
@@ -43,9 +45,12 @@ export async function CheckoutPage() {
     return root;
   }
 
-  let products;
+  let products, variants;
   try {
-    products = await getProductsByIds(cart.map((c) => c.productId));
+    [products, variants] = await Promise.all([
+      getProductsByIds(cart.map((c) => c.productId)),
+      getVariantsByIds(cart.map((c) => c.variantId).filter(Boolean)),
+    ]);
   } catch (error) {
     root.innerHTML = `
       <div class="card p-8 text-center max-w-md mx-auto">
@@ -58,6 +63,7 @@ export async function CheckoutPage() {
   }
 
   const byId = new Map(products.map((p) => [p.id, p]));
+  const varById = new Map((variants || []).map((v) => [v.id, v]));
   const items = cart.filter((c) => byId.has(c.productId));
   if (items.length === 0) {
     clearCart();
@@ -65,7 +71,11 @@ export async function CheckoutPage() {
     return root;
   }
 
-  const subtotal = items.reduce((s, it) => s + effectivePrice(byId.get(it.productId)) * it.qty, 0);
+  const subtotal = items.reduce((s, it) => {
+    const p = byId.get(it.productId);
+    const v = it.variantId ? varById.get(it.variantId) : null;
+    return s + effectiveVariantPrice(p, v) * it.qty;
+  }, 0);
   trackPixel('InitiateCheckout', {
     content_ids: items.map((i) => i.productId),
     value: subtotal,
@@ -174,9 +184,11 @@ export async function CheckoutPage() {
         <ul class="mt-4 space-y-2 text-sm">
           ${items.map((it) => {
             const p = byId.get(it.productId);
+            const v = it.variantId ? varById.get(it.variantId) : null;
+            const lbl = v?.label || it.variantLabel || '';
             return `<li class="flex justify-between gap-3">
-              <span class="line-clamp-1">${escapeHtml(p.name)} × ${it.qty}</span>
-              <span class="font-medium shrink-0">${formatPrice(effectivePrice(p) * it.qty)}</span>
+              <span class="line-clamp-1">${escapeHtml(p.name)}${lbl ? ` (${escapeHtml(lbl)})` : ''} × ${it.qty}</span>
+              <span class="font-medium shrink-0">${formatPrice(effectiveVariantPrice(p, v) * it.qty)}</span>
             </li>`;
           }).join('')}
         </ul>
@@ -424,7 +436,7 @@ export async function CheckoutPage() {
           paymentTrxId:  paymentMethod !== 'cod' ? (payTrxEl?.value || '').trim().toUpperCase() : null,
           advanceAmount: paymentMethod !== 'cod' ? Number(payAmtEl?.value || 0) : 0,
         },
-        items.map((it) => ({ productId: it.productId, qty: it.qty })),
+        items.map((it) => ({ productId: it.productId, variantId: it.variantId || null, qty: it.qty })),
         { idempotencyKey }
       );
       saveCustomer({
@@ -437,6 +449,7 @@ export async function CheckoutPage() {
         trackingToken: result.tracking_token,
         totalAmount: result.total_amount,
       });
+      const eventId = `ord-${result.order_number}`;
       track('order_placed', {
         meta: { order_number: result.order_number, total: result.total_amount ?? null, items: items.length },
       });
@@ -444,6 +457,11 @@ export async function CheckoutPage() {
         value: result.total_amount ?? subtotal,
         currency: 'BDT',
         content_ids: items.map((i) => i.productId),
+      }, { eventID: eventId });
+      fireServerPurchaseCapi({
+        orderNumber: result.order_number,
+        trackingToken: result.tracking_token,
+        eventId,
       });
       flushAnalytics();
       clearCart();

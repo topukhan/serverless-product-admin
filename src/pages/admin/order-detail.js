@@ -18,6 +18,13 @@ import { OrderChat } from '../../components/order-chat.js';
 import { escapeHtml } from '../../lib/dom.js';
 import { safeTelHref, safeImageSrc } from '../../lib/safe-url.js';
 import { computeCodDue } from '../../integrations/courier-csv.js';
+import {
+  getCustomerRiskSummary,
+  bookCourierParcel,
+  checkCourierStatus,
+  requestAiAssistant,
+} from '../../services/integrations.js';
+import { normaliseBdPhone } from '../../lib/bd-phone.js';
 
 const NEXT = {
   pending:   ['approved', 'cancelled'],
@@ -34,8 +41,13 @@ export async function AdminOrderDetailPage(params) {
   root.className = 'p-6 sm:p-8 max-w-4xl';
 
   let order;
+  let customerRisk = null;
   try {
     order = await getAdminOrder(params.id);
+    if (order?.customer_phone) {
+      const rmap = await getCustomerRiskSummary([order.customer_phone]).catch(() => ({}));
+      customerRisk = rmap[normaliseBdPhone(order.customer_phone)] || null;
+    }
   } catch (err) {
     root.innerHTML = errorBox(err.message);
     return root;
@@ -81,8 +93,10 @@ export async function AdminOrderDetailPage(params) {
 
       <div class="grid lg:grid-cols-[1fr_320px] gap-6 items-start no-print">
         <div class="space-y-6">
-          ${customerCard(order)}
+          ${customerCard(order, customerRisk)}
           ${paymentCard(order)}
+          ${courierCard(order)}
+          ${aiReplyCard(order)}
           ${adminNoteCard(order)}
           ${itemsCard(order)}
           ${chargesCard(order)}
@@ -98,6 +112,102 @@ export async function AdminOrderDetailPage(params) {
     `;
 
     wrap.querySelector('[data-print-slip]')?.addEventListener('click', () => window.print());
+
+    /* Wire Direct Courier API buttons (Steadfast / Pathao) */
+    wrap.querySelectorAll('[data-book-courier]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const provider = btn.dataset.bookCourier;
+        const ok = await confirmDialog({
+          title: `Send parcel to ${provider === 'steadfast' ? 'Steadfast' : 'Pathao'}?`,
+          message: `Creates a parcel consignment for ${order.order_number} (COD due: ${formatPrice(computeCodDue(order))}) and saves the tracking code automatically.`,
+          confirmText: `Book via ${provider === 'steadfast' ? 'Steadfast' : 'Pathao'}`,
+        });
+        if (!ok) return;
+        btn.disabled = true;
+        const prev = btn.textContent;
+        btn.textContent = 'Booking…';
+        try {
+          const itemDesc = (order.items || []).map((it) => `${it.product_name}${it.variant_label ? ` (${it.variant_label})` : ''} x${it.quantity}`).join(', ');
+          const itemQty = (order.items || []).reduce((s, it) => s + (Number(it.quantity) || 1), 0);
+          await bookCourierParcel({
+            provider,
+            orderId: order.id,
+            parcel: {
+              order_number: order.order_number,
+              recipient_name: order.customer_name,
+              recipient_phone: order.customer_phone,
+              recipient_address: order.customer_address,
+              cod_amount: computeCodDue(order),
+              item_quantity: itemQty,
+              item_description: itemDesc,
+              note: order.customer_note || '',
+            },
+            markShipped: order.status === 'approved',
+          });
+          showToast(`Booked via ${provider}! Tracking saved.`, { variant: 'success' });
+          order = await getAdminOrder(order.id);
+          notifyPendingChanged();
+          rerender();
+        } catch (err) {
+          showToast(err.message || 'Courier booking failed', { variant: 'error' });
+          btn.disabled = false;
+          btn.textContent = prev;
+        }
+      });
+    });
+
+    wrap.querySelector('[data-refresh-courier]')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true; btn.textContent = 'Checking…';
+      try {
+        const res = await checkCourierStatus({
+          provider: order.courier_provider,
+          orderId: order.id,
+          consignmentId: order.courier_consignment_id,
+        });
+        showToast(`Courier status: ${res.courier_status}`, { variant: 'success' });
+        order = await getAdminOrder(order.id);
+        rerender();
+      } catch (err) {
+        showToast(err.message || 'Status check failed', { variant: 'error' });
+        btn.disabled = false; btn.textContent = 'Refresh status';
+      }
+    });
+
+    /* Wire AI Customer Reply Draft */
+    const aiReplyBtn = wrap.querySelector('[data-ai-reply-btn]');
+    if (aiReplyBtn) {
+      const aiScenario = wrap.querySelector('[data-ai-scenario]');
+      const aiLang = wrap.querySelector('[data-ai-reply-lang]');
+      const aiOutWrap = wrap.querySelector('[data-ai-reply-wrap]');
+      const aiOut = wrap.querySelector('[data-ai-reply-text]');
+      aiReplyBtn.addEventListener('click', async () => {
+        aiReplyBtn.disabled = true; aiReplyBtn.textContent = '✨ Drafting…';
+        try {
+          const res = await requestAiAssistant('customer_reply', {
+            order_number: order.order_number,
+            customer_name: (order.customer_name || '').split(/\s+/)[0],
+            status: order.status,
+            payment_status: order.payment_status,
+            tracking_id: order.tracking_id || '',
+            scenario: aiScenario.value.trim(),
+            lang: aiLang.value,
+          });
+          aiOut.value = res.text;
+          aiOutWrap.classList.remove('hidden');
+        } catch (err) {
+          showToast(err.message || 'AI reply failed. Check Admin → Integrations.', { variant: 'error' });
+        } finally {
+          aiReplyBtn.disabled = false; aiReplyBtn.textContent = '✨ Draft reply';
+        }
+      });
+      wrap.querySelector('[data-copy-reply]')?.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(aiOut.value);
+          showToast('Reply copied for WhatsApp / Messenger!', { variant: 'success' });
+        } catch {}
+      });
+    }
 
     /* Wire status transition buttons. */
     wrap.querySelectorAll('[data-action]').forEach((btn) => {
@@ -264,10 +374,28 @@ export async function AdminOrderDetailPage(params) {
 
 /* ---------- Cards ---------- */
 
-function customerCard(order) {
+function customerCard(order, risk = null) {
   const phoneDigits = (order.customer_phone || '').replace(/\D/g, '');
   const waLink = phoneDigits ? `https://wa.me/${toBdInternational(phoneDigits)}` : null;
   const telLink = safeTelHref(order.customer_phone);
+
+  let riskBanner = '';
+  if (risk && risk.total > 0) {
+    const tone = risk.risk_level === 'high'
+      ? { bg: '#fef2f2', fg: '#991b1b', label: '⚠ High Repeat-Cancel Risk' }
+      : risk.risk_level === 'caution'
+        ? { bg: '#fffbeb', fg: '#92400e', label: 'Caution — Past Cancelled/Returned Order' }
+        : risk.risk_level === 'trusted'
+          ? { bg: '#f0fdf4', fg: '#166534', label: '✓ Trusted Repeat Customer' }
+          : { bg: 'var(--color-bg)', fg: 'var(--color-muted)', label: 'Order History' };
+    riskBanner = `
+      <div class="mt-3 p-3 rounded-lg text-xs flex items-center justify-between gap-2 flex-wrap"
+           style="background:${tone.bg}; color:${tone.fg}">
+        <span class="font-semibold">${tone.label}</span>
+        <span>${risk.total} total · ${risk.delivered} delivered · ${risk.cancelled} cancelled · ${risk.returned} returned</span>
+      </div>`;
+  }
+
   return `
     <div class="card p-5 sm:p-6">
       <h2 class="font-semibold mb-3">Customer</h2>
@@ -289,6 +417,62 @@ function customerCard(order) {
           ? `<div class="flex gap-3"><dt class="muted w-20 shrink-0">Note</dt><dd>${escapeHtml(order.customer_note)}</dd></div>`
           : ''}
       </dl>
+      ${riskBanner}
+    </div>
+  `;
+}
+
+function courierCard(order) {
+  const canBook = (order.status === 'approved' || order.status === 'pending') && !order.courier_consignment_id;
+  return `
+    <div class="card p-5 sm:p-6">
+      <div class="flex items-center justify-between gap-2 mb-3 flex-wrap">
+        <h2 class="font-semibold">Direct Courier Dispatch</h2>
+        ${order.courier_provider
+          ? `<span class="text-xs font-medium px-2 py-0.5 rounded-full uppercase" style="background:var(--color-primary-soft);color:var(--color-primary)">${escapeHtml(order.courier_provider)}</span>`
+          : `<span class="text-xs muted">Not booked via API</span>`}
+      </div>
+      ${order.courier_consignment_id ? `
+        <dl class="text-sm space-y-1.5 mb-3">
+          <div class="flex justify-between gap-3"><dt class="muted">Consignment ID</dt><dd class="font-mono font-medium">${escapeHtml(order.courier_consignment_id)}</dd></div>
+          <div class="flex justify-between gap-3"><dt class="muted">Courier status</dt><dd class="font-medium">${escapeHtml(order.courier_status || 'pending')}</dd></div>
+        </dl>
+        <button type="button" data-refresh-courier class="btn btn-ghost text-xs">Refresh status</button>
+      ` : canBook ? `
+        <p class="text-xs muted mb-3">Book parcel directly (configure API keys in <a href="/admin/integrations" class="underline">Integrations</a>). Approved orders automatically transition to Shipped.</p>
+        <div class="flex flex-wrap gap-2">
+          <button type="button" data-book-courier="steadfast" class="btn btn-primary text-xs">Send to Steadfast</button>
+          <button type="button" data-book-courier="pathao" class="btn btn-ghost text-xs">Send to Pathao</button>
+        </div>
+      ` : `<p class="text-xs muted">Courier booking is available for pending or approved orders.</p>`}
+    </div>
+  `;
+}
+
+function aiReplyCard() {
+  return `
+    <div class="card p-5 sm:p-6 space-y-3">
+      <div class="flex items-center justify-between gap-2 flex-wrap">
+        <div>
+          <h2 class="font-semibold">✨ AI Customer Reply Draft</h2>
+          <p class="text-xs muted mt-0.5">Generate a polite WhatsApp/Messenger reply (draft only — never auto-sent).</p>
+        </div>
+        <select data-ai-reply-lang class="input text-xs py-1" style="width:auto">
+          <option value="bn">বাংলা</option>
+          <option value="en">English</option>
+        </select>
+      </div>
+      <div class="flex gap-2 flex-wrap sm:flex-nowrap">
+        <input data-ai-scenario class="input text-xs flex-1" maxlength="300"
+               placeholder="Optional context (e.g. 'Customer asked when parcel will arrive' or 'Requesting 100tk delivery advance')" />
+        <button type="button" data-ai-reply-btn class="btn btn-ghost text-xs shrink-0">✨ Draft reply</button>
+      </div>
+      <div data-ai-reply-wrap class="hidden space-y-2">
+        <textarea data-ai-reply-text class="input text-sm" rows="3"></textarea>
+        <div class="flex justify-end">
+          <button type="button" data-copy-reply class="btn btn-primary text-xs">Copy reply</button>
+        </div>
+      </div>
     </div>
   `;
 }
@@ -397,6 +581,7 @@ function itemsCard(order) {
                             style="border:1px solid var(--color-border);background:var(--color-surface)"></div>`}
                   <div class="min-w-0">
                     <div class="font-medium line-clamp-2">${escapeHtml(it.product_name)}</div>
+                    ${it.variant_label ? `<div class="text-xs muted">${escapeHtml(it.variant_label)}</div>` : ''}
                     ${!it.product_id
                       ? `<div class="text-[11px] muted">(product removed)</div>`
                       : ''}
@@ -522,7 +707,7 @@ function packingSlipMarkup(order) {
         <tbody>
           ${(order.items || []).map((it) => `
             <tr class="border-b border-gray-300">
-              <td class="py-1.5">${escapeHtml(it.product_name)}</td>
+              <td class="py-1.5">${escapeHtml(it.product_name)}${it.variant_label ? ` (${escapeHtml(it.variant_label)})` : ''}</td>
               <td class="py-1.5 text-right">${it.quantity}</td>
               <td class="py-1.5 text-right">${formatPrice(it.product_price)}</td>
               <td class="py-1.5 text-right">${formatPrice(it.line_total)}</td>

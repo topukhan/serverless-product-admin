@@ -6,7 +6,7 @@ Architectural invariants, security rules, and coding conventions for AI agents a
 
 - **Frontend:** Vite 5 + Vanilla JavaScript (ES Modules) + Tailwind CSS 3 + DOMPurify + Quill (admin-only, lazy-loaded).
 - **Backend / Database:** Supabase (PostgreSQL + RLS + RPCs + Auth + Storage + `pg_net`).
-- **Hosting:** Static SPA on Vercel + a single lightweight Vercel Serverless Function (`api/og.js`) for social-crawler OpenGraph metadata.
+- **Hosting:** Static SPA on Vercel + lightweight Vercel Serverless Functions (`api/og.js`, `api/ai.js`, `api/courier.js`, `api/capi.js`).
 - **Do NOT migrate to React/Svelte/Next.js** or introduce full-app SSR. Keep the bundle lightweight, dependency-minimal, and route-split via dynamic `import()`.
 - **Do NOT introduce premature generic adapters** (e.g. generic DB/payment/courier interfaces before multiple real implementations exist). Keep external integrations concrete under `src/integrations/`.
 - **Single-merchant-per-deployment** model for v1. Do not add multi-tenant complexity unless explicitly scoped.
@@ -31,7 +31,7 @@ tests/unit/                 Vitest unit & static SQL security tests
 
 ## 3. Non-Negotiable Security Invariants
 
-1. **Migrations are append-only:** Never edit already-applied migrations (`001`–`034`). Always add a new timestamped forward migration.
+1. **Migrations are append-only:** Never edit already-applied migrations (`001`–`036`). Always add a new timestamped forward migration.
 2. **`SECURITY DEFINER` checklist:** Every `SECURITY DEFINER` SQL function MUST:
    - Specify `SET search_path = ''` and schema-qualify every table/function (`public.*`, `private.*`).
    - Run `REVOKE ALL ON FUNCTION ... FROM PUBLIC;` and grant `EXECUTE` only to the exact required role (`anon`, `authenticated`).
@@ -39,7 +39,8 @@ tests/unit/                 Vitest unit & static SQL security tests
    - Enforce `public.is_admin()` inside every administrative RPC (never rely on frontend route guards).
 3. **Never expose raw PII or secrets:**
    - Never return full street addresses, internal UUIDs, password hashes, or admin notes from public/anonymous tracking RPCs.
-   - Never return Telegram bot tokens or Resend API keys to the browser; keep them write-only in `private.notification_secrets`.
+   - Never return Telegram bot tokens, Resend API keys, AI provider keys, Steadfast/Pathao credentials, or FB CAPI tokens to the browser; keep them write-only in `private.notification_secrets` and `private.integration_secrets`.
+   - `server_*` RPCs (`server_get_integration_config`, `server_consume_ai_quota`, `server_verify_order_for_capi`) must ONLY be granted to `service_role` (never `PUBLIC`, `anon`, or `authenticated`).
    - Never put service-role keys or third-party API secrets in `VITE_*` env vars.
 4. **Frontend XSS & CSV hygiene:**
    - Always use `escapeHtml()` for untrusted strings interpolated into HTML.

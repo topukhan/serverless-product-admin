@@ -2,6 +2,7 @@ import { supabase } from '../../services/supabase.js';
 import { getUser } from '../../services/auth.js';
 import { getDashboardStats } from '../../services/admin-orders.js';
 import { getSystemHealth } from '../../services/admin-notifications.js';
+import { getAiSalesContext, requestAiAssistant } from '../../services/integrations.js';
 import { STATUS_META } from '../../services/orders.js';
 import { availableStock, formatPrice } from '../../services/products.js';
 import { DateRange } from '../../components/date-range.js';
@@ -39,6 +40,7 @@ export async function AdminDashboard() {
     <div class="grid gap-4 lg:grid-cols-3 items-start">
       <div class="space-y-4 lg:col-span-2">
         <section data-recent class="card p-5 sm:p-6"></section>
+        <section data-ai-summary class="card p-5 sm:p-6"></section>
         <section data-health class="card p-5 sm:p-6"></section>
       </div>
       <div class="grid gap-4">
@@ -52,6 +54,7 @@ export async function AdminDashboard() {
   const kpisEl     = root.querySelector('[data-kpis]');
   const pipelineEl = root.querySelector('[data-pipeline]');
   const recentEl   = root.querySelector('[data-recent]');
+  const aiSlotEl   = root.querySelector('[data-ai-summary]');
   const healthEl   = root.querySelector('[data-health]');
   const lowEl      = root.querySelector('[data-low-stock]');
   const catEl      = root.querySelector('[data-catalog]');
@@ -64,6 +67,7 @@ export async function AdminDashboard() {
   currentRange = dr.getValue();
 
   loadCatalogPanels(lowEl, catEl);
+  mountAiSummaryCard(aiSlotEl);
   loadHealthPanel(healthEl);
 
   await reloadOrderViews();
@@ -267,6 +271,55 @@ function recentOrderRow(o) {
       </a>
     </li>
   `;
+}
+
+/* ---------- AI Plain-Language Sales Summary (On-Demand, Zero PII) ---------- */
+
+function mountAiSummaryCard(slot) {
+  slot.innerHTML = `
+    <div class="flex items-center justify-between gap-3 flex-wrap">
+      <div>
+        <h2 class="font-semibold">✨ AI Sales Summary</h2>
+        <p class="text-xs muted mt-0.5">Plain-language store insights from aggregated metrics (no customer PII shared).</p>
+      </div>
+      <div class="flex items-center gap-2">
+        <select data-ai-lang class="input text-xs py-1" style="width:auto">
+          <option value="bn">বাংলা</option>
+          <option value="en">English</option>
+        </select>
+        <button type="button" data-ai-run class="btn btn-primary text-xs">Generate summary</button>
+      </div>
+    </div>
+    <div data-ai-out class="mt-3 text-sm whitespace-pre-line leading-relaxed hidden p-3.5 rounded-lg"
+         style="background:var(--color-bg); border:1px solid var(--color-border)"></div>
+  `;
+
+  const btn = slot.querySelector('[data-ai-run]');
+  const langEl = slot.querySelector('[data-ai-lang]');
+  const outEl = slot.querySelector('[data-ai-out]');
+
+  btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    btn.textContent = 'Analyzing…';
+    outEl.classList.add('hidden');
+    try {
+      const context = await getAiSalesContext(30);
+      const res = await requestAiAssistant('sales_summary', {
+        lang: langEl.value,
+        context,
+      });
+      outEl.style.color = 'var(--color-text)';
+      outEl.textContent = res.text;
+      outEl.classList.remove('hidden');
+    } catch (err) {
+      outEl.style.color = '#b91c1c';
+      outEl.textContent = err.message || 'Could not generate AI summary. Check Admin → Integrations.';
+      outEl.classList.remove('hidden');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Generate summary';
+    }
+  });
 }
 
 /* ---------- System Health & Diagnostics Panel ---------- */

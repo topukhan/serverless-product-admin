@@ -31,9 +31,13 @@ export function initPixel(pixelId) {
   window.fbq('track', 'PageView');
 }
 
-export function trackPixel(eventName, params = {}) {
+export function trackPixel(eventName, params = {}, options = null) {
   if (!loadedPixelId || typeof window === 'undefined' || typeof window.fbq !== 'function') return;
   try {
-    window.fbq('track', eventName, params);
+    if (options && options.eventID) {
+      window.fbq('track', eventName, params, { eventID: options.eventID });
+    } else {
+      window.fbq('track', eventName, params);
+    }
   } catch {}
 }

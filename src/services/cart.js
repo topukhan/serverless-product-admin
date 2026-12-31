@@ -1,9 +1,14 @@
-// Guest cart — browser state persisted in localStorage with safe fallbacks.
+// Guest cart — browser state persisted in localStorage with variant support.
+// Backward-compatible with legacy `{ productId, qty }` items (variantId = null).
 
 const KEY = 'cart_v1';
 const EVENT = 'cart:change';
 
 let memoryFallback = [];
+
+function sameLine(item, productId, variantId = null) {
+  return item.productId === productId && (item.variantId || null) === (variantId || null);
+}
 
 function read() {
   try {
@@ -19,7 +24,9 @@ function read() {
 function write(items) {
   memoryFallback = items;
   try { localStorage.setItem(KEY, JSON.stringify(items)); } catch {}
-  window.dispatchEvent(new CustomEvent(EVENT, { detail: items }));
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(EVENT, { detail: items }));
+  }
 }
 
 export function getCart() {
@@ -30,24 +37,33 @@ export function cartCount() {
   return read().reduce((n, it) => n + (Number(it.qty) || 0), 0);
 }
 
-export function addToCart(productId, qty = 1) {
+export function addToCart(productId, qty = 1, { variantId = null, variantLabel = null } = {}) {
   const add = Math.max(1, Number(qty) || 1);
   const items = read().map((it) => ({ ...it }));
-  const existing = items.find((it) => it.productId === productId);
-  if (existing) existing.qty += add;
-  else items.push({ productId, qty: add });
+  const existing = items.find((it) => sameLine(it, productId, variantId));
+  if (existing) {
+    existing.qty += add;
+    if (variantLabel) existing.variantLabel = variantLabel;
+  } else {
+    items.push({
+      productId,
+      variantId: variantId || null,
+      variantLabel: variantLabel || null,
+      qty: add,
+    });
+  }
   write(items);
 }
 
-export function setQty(productId, qty) {
+export function setQty(productId, qty, variantId = null) {
   const items = read()
-    .map((it) => (it.productId === productId ? { ...it, qty: Math.max(0, Number(qty) || 0) } : it))
+    .map((it) => (sameLine(it, productId, variantId) ? { ...it, qty: Math.max(0, Number(qty) || 0) } : it))
     .filter((it) => it.qty > 0);
   write(items);
 }
 
-export function removeFromCart(productId) {
-  write(read().filter((it) => it.productId !== productId));
+export function removeFromCart(productId, variantId = null) {
+  write(read().filter((it) => !sameLine(it, productId, variantId)));
 }
 
 export function clearCart() {

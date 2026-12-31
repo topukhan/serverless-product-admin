@@ -1,4 +1,6 @@
 import { getProduct, formatPrice, effectivePrice, availableStock, productHref } from '../services/products.js';
+import { getProductVariants, availableVariantStock, effectiveVariantPrice } from '../services/variants.js';
+import { fireServerPurchaseCapi } from '../services/integrations.js';
 import { getReviews, reviewStats } from '../services/reviews.js';
 import { getQuestions } from '../services/questions.js';
 import { addToCart } from '../services/cart.js';
@@ -45,10 +47,11 @@ export async function ProductDetailPage({ id }) {
     currency: 'BDT',
   });
 
-  const [reviews, questions, siteContent] = await Promise.all([
+  const [reviews, questions, siteContent, variants] = await Promise.all([
     getReviews(product.id).catch(() => []),
     getQuestions(product.id).catch(() => []),
     getSiteContent().catch(() => ({})),
+    getProductVariants(product.id).catch(() => []),
   ]);
 
   const noticeSlot = document.createElement('div');
@@ -58,37 +61,50 @@ export async function ProductDetailPage({ id }) {
   });
 
   const waSource = brand.top_bar_button_url || brand.top_bar_phone || siteContent?.contact_external_url || siteContent?.contact_phone || '';
-  root.appendChild(Hero(product, reviews, brand, waSource));
+  root.appendChild(Hero(product, reviews, brand, waSource, variants));
   if (product.description) root.appendChild(DescriptionSection(product));
   root.appendChild(ReviewsSection(product, reviews));
   root.appendChild(QASection(product, questions));
   return root;
 }
 
-function Hero(p, reviews, brand, waSource) {
+function Hero(p, reviews, brand, waSource, variants = []) {
   const stats = reviewStats(reviews);
-  const avail = availableStock(p);
-  const salePrice = effectivePrice(p);
-  const reg = Number(p.price) || 0;
+  const hasVariants = Array.isArray(variants) && variants.length > 0;
+  let selectedVariant = hasVariants
+    ? (variants.find((v) => availableVariantStock(v) > 0) || variants[0])
+    : null;
+
+  const getCurAvail = () => (selectedVariant ? availableVariantStock(selectedVariant) : availableStock(p));
+  const getCurPrice = () => (selectedVariant ? effectiveVariantPrice(p, selectedVariant) : effectivePrice(p));
+  const getCurReg   = () => (selectedVariant && selectedVariant.price != null ? Number(selectedVariant.price) : Number(p.price) || 0);
+
+  const avail = getCurAvail();
+  const salePrice = getCurPrice();
+  const reg = getCurReg();
   const hasDisc = salePrice < reg && reg > 0;
   const pct = hasDisc ? Math.ceil(((reg - salePrice) / reg) * 100) : 0;
 
   const sec = document.createElement('section');
   sec.className = 'grid lg:grid-cols-2 gap-8 lg:gap-14 items-start';
-  sec.appendChild(Gallery(p));
+  const gallerySlot = document.createElement('div');
+  gallerySlot.appendChild(Gallery(p));
+  sec.appendChild(gallerySlot);
 
   const right = document.createElement('div');
   right.className = 'lg:pt-2';
 
   const showStock = getFlag('show_stock');
-  let stockLabel;
-  if (avail <= 0) {
-    stockLabel = `<span class="inline-flex items-center gap-1.5 text-sm font-medium" style="color:#ef4444"><span class="w-2 h-2 rounded-full" style="background:#ef4444"></span> ${escapeHtml(t('outOfStock'))}</span>`;
-  } else if (showStock && avail < 5) {
-    stockLabel = `<span class="inline-flex items-center gap-1.5 text-sm font-medium" style="color:#f59e0b"><span class="w-2 h-2 rounded-full" style="background:#f59e0b"></span> Only ${avail} left</span>`;
-  } else {
-    stockLabel = `<span class="inline-flex items-center gap-1.5 text-sm font-medium" style="color:#22c55e"><span class="w-2 h-2 rounded-full" style="background:#22c55e"></span> ${showStock ? `${avail} ${escapeHtml(t('inStock'))}` : escapeHtml(t('inStock'))}</span>`;
+  function buildStockMarkup(av) {
+    if (av <= 0) {
+      return `<span class="inline-flex items-center gap-1.5 text-sm font-medium" style="color:#ef4444"><span class="w-2 h-2 rounded-full" style="background:#ef4444"></span> ${escapeHtml(t('outOfStock'))}</span>`;
+    }
+    if (showStock && av < 5) {
+      return `<span class="inline-flex items-center gap-1.5 text-sm font-medium" style="color:#f59e0b"><span class="w-2 h-2 rounded-full" style="background:#f59e0b"></span> Only ${av} left</span>`;
+    }
+    return `<span class="inline-flex items-center gap-1.5 text-sm font-medium" style="color:#22c55e"><span class="w-2 h-2 rounded-full" style="background:#22c55e"></span> ${showStock ? `${av} ${escapeHtml(t('inStock'))}` : escapeHtml(t('inStock'))}</span>`;
   }
+  const stockLabel = buildStockMarkup(avail);
 
   const showSold = getFlag('show_sold');
   const soldLine = (showSold && Number(p.sold_count) > 0)
@@ -138,7 +154,7 @@ function Hero(p, reviews, brand, waSource) {
       </span>
     </div>
 
-    <div class="mt-5 flex flex-wrap items-baseline gap-3">
+    <div data-price-row class="mt-5 flex flex-wrap items-baseline gap-3">
       <span class="text-3xl font-semibold tracking-tight" style="color:var(--color-primary)">
         ${formatPrice(salePrice)}
       </span>
@@ -150,8 +166,30 @@ function Hero(p, reviews, brand, waSource) {
     </div>
 
     <div class="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1">
-      ${stockLabel}${soldLine}
+      <span data-stock-slot>${stockLabel}</span>${soldLine}
     </div>
+
+    ${hasVariants ? `
+      <div class="mt-5">
+        <div class="text-xs font-semibold uppercase tracking-wider muted mb-2">
+          Select option: <span data-var-selected class="normal-case font-medium" style="color:var(--color-text)">${escapeHtml(selectedVariant?.label || '')}</span>
+        </div>
+        <div data-variants class="flex flex-wrap gap-2">
+          ${variants.map((v) => {
+            const vAvail = availableVariantStock(v);
+            const active = selectedVariant && v.id === selectedVariant.id;
+            return `
+              <button type="button" data-variant-id="${escapeHtml(v.id)}"
+                      class="px-3.5 py-1.5 rounded-md text-sm font-medium transition ${vAvail <= 0 ? 'opacity-50 line-through' : ''}"
+                      style="border:1.5px solid ${active ? 'var(--color-primary)' : 'var(--color-border)'};
+                             background:${active ? 'var(--color-primary-soft)' : 'var(--color-surface)'};
+                             color:${active ? 'var(--color-primary)' : 'var(--color-text)'}">
+                ${escapeHtml(v.label)}
+              </button>`;
+          }).join('')}
+        </div>
+      </div>
+    ` : ''}
 
     <!-- Quantity + Primary Conversion Actions -->
     <div class="mt-6 space-y-3">
@@ -221,7 +259,6 @@ function Hero(p, reviews, brand, waSource) {
   right.querySelector('[data-stars]').appendChild(StarsDisplay(stats.average));
 
   let qty = 1;
-  const maxQty = Math.max(1, avail || 1);
   const qtyVal = right.querySelector('[data-qty-val]');
   const funnelEl = right.querySelector('[data-quick-funnel]');
   const funnelForm = right.querySelector('[data-funnel-form]');
@@ -229,19 +266,71 @@ function Hero(p, reviews, brand, waSource) {
   const funnelErr = right.querySelector('[data-funnel-err]');
   const funnelSubmit = right.querySelector('[data-funnel-submit]');
   const waLink = right.querySelector('[data-wa-link]');
+  const orderNowBtn = right.querySelector('[data-order-now]');
+  const addCartBtn = right.querySelector('[data-add]');
+  const priceRowEl = right.querySelector('[data-price-row]');
+  const stockSlotEl = right.querySelector('[data-stock-slot]');
+  const varSelectedEl = right.querySelector('[data-var-selected]');
 
   let funnelIdemKey = crypto?.randomUUID?.() || `qf-${Date.now()}`;
 
+  function syncVariantUI() {
+    const curAvail = getCurAvail();
+    const curPrice = getCurPrice();
+    const curReg = getCurReg();
+    const curHasDisc = curPrice < curReg && curReg > 0;
+    const curPct = curHasDisc ? Math.ceil(((curReg - curPrice) / curReg) * 100) : 0;
+
+    priceRowEl.innerHTML = `
+      <span class="text-3xl font-semibold tracking-tight" style="color:var(--color-primary)">${formatPrice(curPrice)}</span>
+      ${curHasDisc ? `
+        <span class="text-lg muted line-through">${formatPrice(curReg)}</span>
+        <span class="text-[12px] font-semibold px-2.5 py-0.5 rounded-full"
+              style="background:var(--color-primary); color:var(--color-primary-fg, #fff)">-${curPct}%</span>
+      ` : ''}
+    `;
+    stockSlotEl.innerHTML = buildStockMarkup(curAvail);
+    if (orderNowBtn) {
+      orderNowBtn.disabled = curAvail <= 0;
+      orderNowBtn.textContent = curAvail <= 0 ? t('outOfStock') : t('orderNow');
+    }
+    if (addCartBtn) addCartBtn.disabled = curAvail <= 0;
+    if (varSelectedEl && selectedVariant) varSelectedEl.textContent = selectedVariant.label;
+
+    right.querySelectorAll('[data-variant-id]').forEach((b) => {
+      const active = selectedVariant && b.dataset.variantId === selectedVariant.id;
+      b.style.borderColor = active ? 'var(--color-primary)' : 'var(--color-border)';
+      b.style.background = active ? 'var(--color-primary-soft)' : 'var(--color-surface)';
+      b.style.color = active ? 'var(--color-primary)' : 'var(--color-text)';
+    });
+
+    if (selectedVariant?.image_url) {
+      gallerySlot.replaceChildren(Gallery({ ...p, image_url: selectedVariant.image_url }));
+    }
+    updateQty(qty);
+  }
+
+  right.querySelector('[data-variants]')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-variant-id]');
+    if (!btn) return;
+    const found = variants.find((v) => v.id === btn.dataset.variantId);
+    if (!found) return;
+    selectedVariant = found;
+    syncVariantUI();
+  });
+
   function updateQty(next) {
+    const maxQty = Math.max(1, getCurAvail() || 1);
     qty = Math.max(1, Math.min(maxQty, next));
     qtyVal.textContent = String(qty);
     funnelIdemKey = crypto?.randomUUID?.() || `qf-${Date.now()}`;
     paintFunnelTotal();
     if (waLink && waSource) {
+      const labelSuffix = selectedVariant ? ` (${selectedVariant.label})` : '';
       const updated = buildWhatsAppOrderUrl({
         phoneOrUrl: waSource,
-        productName: p.name,
-        priceFormatted: formatPrice(salePrice * qty),
+        productName: `${p.name}${labelSuffix}`,
+        priceFormatted: formatPrice(getCurPrice() * qty),
         qty,
         productUrl,
       });
@@ -252,27 +341,30 @@ function Hero(p, reviews, brand, waSource) {
   function paintFunnelTotal() {
     const z = funnelForm?.querySelector('input[name="zone"]:checked')?.value || 'inside_dhaka';
     const fee = z === 'outside_dhaka' ? outsideFee : insideFee;
-    funnelTotal.textContent = formatPrice(salePrice * qty + fee);
+    funnelTotal.textContent = formatPrice(getCurPrice() * qty + fee);
   }
 
   right.querySelector('[data-qty-dec]').addEventListener('click', () => updateQty(qty - 1));
   right.querySelector('[data-qty-inc]').addEventListener('click', () => updateQty(qty + 1));
 
-  right.querySelector('[data-add]')?.addEventListener('click', () => {
-    if (avail <= 0) return;
-    addToCart(p.id, qty);
-    track('cart_add', { target: 'pdp', meta: { product_id: p.id, qty } });
-    trackPixel('AddToCart', { content_ids: [p.id], content_name: p.name, value: salePrice * qty, currency: 'BDT' });
+  addCartBtn?.addEventListener('click', () => {
+    if (getCurAvail() <= 0) return;
+    addToCart(p.id, qty, {
+      variantId: selectedVariant?.id || null,
+      variantLabel: selectedVariant?.label || null,
+    });
+    track('cart_add', { target: 'pdp', meta: { product_id: p.id, variant_id: selectedVariant?.id || null, qty } });
+    trackPixel('AddToCart', { content_ids: [p.id], content_name: p.name, value: getCurPrice() * qty, currency: 'BDT' });
     showToast('Added to cart ✓', { variant: 'success' });
   });
 
-  right.querySelector('[data-order-now]')?.addEventListener('click', () => {
-    if (avail <= 0) return;
+  orderNowBtn?.addEventListener('click', () => {
+    if (getCurAvail() <= 0) return;
     funnelEl.classList.remove('hidden');
     paintFunnelTotal();
     funnelEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     funnelForm.querySelector('#qf-name')?.focus();
-    trackPixel('InitiateCheckout', { content_ids: [p.id], value: salePrice * qty, currency: 'BDT' });
+    trackPixel('InitiateCheckout', { content_ids: [p.id], value: getCurPrice() * qty, currency: 'BDT' });
   });
 
   right.querySelector('[data-close-funnel]')?.addEventListener('click', () => {
@@ -301,7 +393,7 @@ function Hero(p, reviews, brand, waSource) {
     try {
       const res = await placeOrder(
         { name, phone, address, deliveryZone, paymentMethod: 'cod' },
-        [{ productId: p.id, qty }],
+        [{ productId: p.id, variantId: selectedVariant?.id || null, qty }],
         { idempotencyKey: funnelIdemKey }
       );
       pushRecentOrder({
@@ -309,8 +401,10 @@ function Hero(p, reviews, brand, waSource) {
         trackingToken: res.tracking_token,
         totalAmount: res.total_amount,
       });
+      const eventId = `ord-${res.order_number}`;
       track('order_placed', { target: 'pdp-funnel', meta: { order_number: res.order_number, total: res.total_amount, items: 1 } });
-      trackPixel('Purchase', { value: res.total_amount, currency: 'BDT', content_ids: [p.id] });
+      trackPixel('Purchase', { value: res.total_amount, currency: 'BDT', content_ids: [p.id] }, { eventID: eventId });
+      fireServerPurchaseCapi({ orderNumber: res.order_number, trackingToken: res.tracking_token, eventId });
       flushAnalytics();
       const q = res.tracking_token ? `?t=${encodeURIComponent(res.tracking_token)}&fresh=1` : '?fresh=1';
       navigate(`/order/${encodeURIComponent(res.order_number)}${q}`);

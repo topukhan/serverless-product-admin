@@ -86,12 +86,26 @@ select 'ADMIN_RPC_EXPOSED_TO_ANON' as issue, p.oid::regprocedure::text as object
      'send_test_email', 'send_test_notification', 'send_test_telegram',
      'update_admin_note', 'update_notification_settings', 'update_order_charges',
      'update_order_pending', 'update_order_status', 'update_order_tracking_id',
-     'verify_order_payment'
+     'verify_order_payment', 'get_customer_risk_summary', 'get_integration_settings',
+     'update_integration_settings', 'record_courier_booking', 'get_ai_sales_context'
    )
 
 union all
 
--- 7. Any storage bucket allowing SVG or lacking file_size_limit / MIME allowlist
+-- 7. Any service_role-only server_* RPC executable by anon or authenticated
+select 'SERVER_RPC_EXPOSED' as issue, p.oid::regprocedure::text as object
+  from pg_proc p
+  join pg_namespace n on n.oid = p.pronamespace
+ where n.nspname = 'public'
+   and p.proname like 'server_%'
+   and (
+     has_function_privilege('anon', p.oid, 'EXECUTE')
+     or has_function_privilege('authenticated', p.oid, 'EXECUTE')
+   )
+
+union all
+
+-- 8. Any storage bucket allowing SVG or lacking file_size_limit / MIME allowlist
 select 'UNHARDENED_STORAGE_BUCKET' as issue, id as object
   from storage.buckets
  where id in ('products', 'branding', 'banners')

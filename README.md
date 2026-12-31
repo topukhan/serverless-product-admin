@@ -17,11 +17,15 @@ An open-source, fast, compact, and production-hardened online storefront and mer
 - **Clean Shareable URLs & Social Previews** — `/product/:slug` links with server-rendered OpenGraph metadata (`api/og.js`) so Facebook, WhatsApp, and Messenger display rich product images, titles, and ৳ prices.
 - **Privacy-Safe Order Tracking** — High-entropy tracking links + Order # & phone lookup showing status progress without exposing full home addresses.
 - **Printable Customer Invoices** — Clean `@media print` invoice view on order confirmation/tracking pages.
-- **Optional Facebook Pixel** — Add your Meta Pixel ID in Site Settings to track `PageView`, `ViewContent`, `AddToCart`, `InitiateCheckout`, and `Purchase`.
+- **Optional Facebook Pixel & Server-Side CAPI** — Add your Meta Pixel ID in Site Settings and optional Conversions API token in **Integrations & AI** for deduplicated browser + server `Purchase` tracking (`/api/capi`).
+- **Product Variants (Size / Color / Option)** — Optional per-variant SKU, price/discount override, image, stock, and atomic reservations while keeping simple products zero-friction.
 
 ### Merchant Admin Panel
 - **Atomic Inventory Reservation** — Checkout atomically reserves stock (`stock - reserved_quantity`) with a configurable expiry window (default **24 hours**) so concurrent buyers cannot oversell the last item.
 - **Full Order Lifecycle & Payment Verification** — Pending → Approved → Shipped → Delivered / Cancelled / Returned (with optional restock control), payment TrxID verification, and printable packing slips.
+- **Direct Courier API Dispatch (Steadfast & Pathao)** — Book parcels in 1 click from Admin Order Detail (`/api/courier`), auto-save consignment/tracking IDs, and check live courier delivery status — alongside bulk CSV export.
+- **Built-In AI Assistant (`/api/ai`)** — Server-proxied Google Gemini (default), OpenAI, and OpenRouter support for Bangla/English product descriptions, Facebook captions, polite WhatsApp/Messenger reply drafts, and zero-PII plain-language sales summaries with daily usage quotas.
+- **Repeat-Cancel Risk Indicator** — Deterministic order-history badges (`Trusted`, `Caution`, `High Risk`) on Admin Orders to spot repeat-cancel/return phone numbers before dispatch.
 - **Courier Bulk CSV Export** — One-click preview and export formatted for **Steadfast**, **Pathao**, and **Generic CSV** (with formula-injection protection and accurate verified-advance COD calculation).
 - **Catalog, Banners, Promo Codes & Notices** — Rich-text product descriptions (Quill), featured/draft controls, categories, moderated customer reviews & Q&A, homepage banner carousel, promo codes, and sitewide announcements.
 - **System Health & Diagnostics** — Built-in admin dashboard card showing DB connectivity/latency, notification delivery log, pending moderation queues, and browser error diagnostics.
@@ -86,6 +90,7 @@ See **[`docs/backup-and-recovery.md`](./docs/backup-and-recovery.md)** for manua
    - `VITE_SUPABASE_URL` — your Supabase project URL (`https://<ref>.supabase.co`)
    - `VITE_SUPABASE_ANON_KEY` — your Supabase anon public key
    - `SITE_URL` *(optional)* — your canonical domain (e.g. `https://mystore.com`) for OpenGraph URLs
+   - `SUPABASE_SERVICE_ROLE_KEY` *(optional, server-only — NEVER prefix with `VITE_`)* — enables Vercel serverless functions (`/api/ai`, `/api/courier`, `/api/capi`) to read write-only keys saved in **Admin → Integrations & AI** (alternatively set provider env vars like `GEMINI_API_KEY` directly in Vercel).
 3. Deploy! `vercel.json` automatically handles clean SPA routes and routes social crawlers on `/product/:slug` to `/api/og`.
 4. **Separate Preview & Production:** Configure Vercel Preview deployments to point to a staging Supabase project so preview builds never touch production orders or inventory.
 

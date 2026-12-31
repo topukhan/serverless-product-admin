@@ -12,6 +12,7 @@ function makeIdempotencyKey() {
 export async function placeOrder(customer, cart, { idempotencyKey = null } = {}) {
   const items = cart.map((c) => ({
     product_id: c.productId,
+    variant_id: c.variantId || null,
     qty: Number(c.qty) || 1,
   }));
 
@@ -70,6 +71,8 @@ function mapOrderError(err) {
     const name = (err.message || '').split(':')[1] || 'an item';
     return safeErr(`Not enough stock for "${name.trim()}". Please reduce the quantity.`, 'stock');
   }
+  if (m.includes('variant_required')) return safeErr('Please select an option (size/color) before ordering.', 'missing');
+  if (m.includes('variant_missing')) return safeErr('The selected product option is no longer available.', 'missing');
   if (m.includes('product_missing')) return safeErr('One of the items is no longer available.', 'missing');
   if (m.includes('invalid_name'))    return safeErr('Please enter your full name.', 'name');
   if (m.includes('invalid_phone'))   return safeErr('Please enter a valid 11-digit mobile number (e.g. 017XXXXXXXX).', 'phone');

@@ -185,6 +185,7 @@ export function InvoiceCard(order) {
                     ${itemThumb(it)}
                     <div class="min-w-0 flex-1">
                       <div class="font-medium leading-snug">${escapeHtml(it.product_name)}</div>
+                      ${it.variant_label ? `<div class="text-xs muted mt-0.5">${escapeHtml(it.variant_label)}</div>` : ''}
                       <div class="text-[11px] muted mt-1 sm:hidden">Qty ${it.quantity}</div>
                     </div>
                   </div>
