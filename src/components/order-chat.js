@@ -1,22 +1,18 @@
 import { escapeHtml } from '../lib/dom.js';
+import { userFriendlyError } from '../lib/error-service.js';
 import { showToast } from './toast.js';
 import {
   customerSendMessage, customerGetMessages, customerMarkRead,
   adminSendMessage, adminGetMessages, adminMarkRead,
 } from '../services/order-messages.js';
 
-// Reusable order chat panel shared by admin and customer pages.
-//   side    : 'customer' | 'admin'
-//   orderId : uuid (admin uses this from the start; customer learns it
-//             from the first fetch response)
-//   orderNumber : 'ORD-001234' (customer uses this; admin can omit)
-//   onUnreadChange : optional callback after reload + mark-read
 export function OrderChat({ side, orderId = null, orderNumber = null, onUnreadChange = null }) {
   const root = document.createElement('div');
   root.className = 'card p-4 sm:p-5';
   root.dataset.orderChat = side;
 
   let resolvedOrderId = orderId;
+  let limitReached = false;
 
   root.innerHTML = `
     <div class="flex items-center justify-between gap-3 mb-3">
@@ -73,8 +69,8 @@ export function OrderChat({ side, orderId = null, orderNumber = null, onUnreadCh
         if (onUnreadChange) onUnreadChange();
       }
     } catch (err) {
-      feed.innerHTML = `<p class="text-center py-6" style="color:#b91c1c">
-                          ${escapeHtml(err.message || 'Failed to load messages')}</p>`;
+      const msg = side === 'admin' ? (err.message || 'Failed to load messages') : userFriendlyError(err, { context: 'chat' });
+      feed.innerHTML = `<p class="text-center py-6" style="color:#b91c1c">${escapeHtml(msg)}</p>`;
     }
   }
 
@@ -87,7 +83,8 @@ export function OrderChat({ side, orderId = null, orderNumber = null, onUnreadCh
       feed.innerHTML = messages.map((m) => bubble(m, side)).join('');
       feed.scrollTop = feed.scrollHeight;
     }
-    if (remaining <= 0) {
+    limitReached = remaining <= 0;
+    if (limitReached) {
       submitEl.disabled = true;
       bodyEl.disabled = true;
       bodyEl.placeholder = 'Message limit reached for this order.';
@@ -106,9 +103,9 @@ export function OrderChat({ side, orderId = null, orderNumber = null, onUnreadCh
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (limitReached) return;
     const body = bodyEl.value.trim();
-    if (!body) return;
-    if (!resolvedOrderId) return;
+    if (!body || !resolvedOrderId) return;
     submitEl.disabled = true;
     submitEl.textContent = 'Sending…';
     try {
@@ -117,9 +114,10 @@ export function OrderChat({ side, orderId = null, orderNumber = null, onUnreadCh
       bodyEl.value = '';
       await refresh();
     } catch (err) {
-      showToast(err.message || 'Send failed', { variant: 'error' });
+      const msg = side === 'admin' ? (err.message || 'Send failed') : userFriendlyError(err, { context: 'chat' });
+      showToast(msg, { variant: 'error' });
     } finally {
-      submitEl.disabled = false;
+      submitEl.disabled = limitReached;
       submitEl.textContent = 'Send';
     }
   });
@@ -131,17 +129,18 @@ export function OrderChat({ side, orderId = null, orderNumber = null, onUnreadCh
 function bubble(m, side) {
   const mine = m.sender_role === side;
   const align = mine ? 'items-end' : 'items-start';
-  const bg    = mine ? 'background:var(--color-primary);color:#fff'
-                     : 'background:var(--color-surface);border:1px solid var(--color-border)';
-  const who   = m.sender_role === 'admin' ? 'Support' : 'Customer';
-  const time  = new Date(m.created_at).toLocaleString(undefined, {
+  const bg = mine
+    ? 'background:var(--color-primary);color:var(--color-primary-fg, #fff)'
+    : 'background:var(--color-surface);border:1px solid var(--color-border)';
+  const who = m.sender_role === 'admin' ? 'Support' : 'Customer';
+  const time = new Date(m.created_at).toLocaleString(undefined, {
     month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
   });
   return `
     <div class="flex flex-col ${align}">
       <div class="rounded-lg px-3 py-2 max-w-[85%] whitespace-pre-wrap break-words"
            style="${bg}">${escapeHtml(m.body)}</div>
-      <div class="text-[11px] muted mt-0.5">${escapeHtml(who)} · ${time}</div>
+      <div class="text-[11px] muted mt-0.5">${escapeHtml(who)} · ${escapeHtml(time)}</div>
     </div>
   `;
 }

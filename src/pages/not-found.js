@@ -23,8 +23,8 @@ export function NotFoundPage(path) {
           style="background: var(--color-bg)">${escapeHtml(path)}</code>
       </p>` : ''}
     <div class="mt-8 flex flex-wrap gap-3 justify-center">
-      <a href="#/products" class="btn btn-primary">Browse products →</a>
-      <a href="#/" class="btn btn-ghost">Go home</a>
+      <a href="/products" class="btn btn-primary">Browse products →</a>
+      <a href="/" class="btn btn-ghost">Go home</a>
     </div>
   `;
   return el;

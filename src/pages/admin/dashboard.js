@@ -1,13 +1,15 @@
 import { supabase } from '../../services/supabase.js';
 import { getUser } from '../../services/auth.js';
 import { getDashboardStats } from '../../services/admin-orders.js';
+import { getSystemHealth } from '../../services/admin-notifications.js';
 import { STATUS_META } from '../../services/orders.js';
-import { formatPrice } from '../../services/products.js';
+import { availableStock, formatPrice } from '../../services/products.js';
 import { DateRange } from '../../components/date-range.js';
 import { escapeHtml } from '../../lib/dom.js';
+import { getClientDiagnostics, clearClientDiagnostics } from '../../lib/error-service.js';
 
-const STATUS_KEYS = ['pending', 'approved', 'shipped', 'delivered', 'cancelled', 'returned'];
-const REVENUE_KEYS = ['approved', 'delivered']; // money the shop has earned/locked-in
+const STATUS_KEYS = ['pending', 'approved', 'shipped', 'delivered', 'cancelled', 'returned', 'expired'];
+const REVENUE_KEYS = ['approved', 'shipped', 'delivered'];
 
 export async function AdminDashboard() {
   const root = document.createElement('section');
@@ -26,7 +28,7 @@ export async function AdminDashboard() {
       </div>
       <div class="flex items-center gap-2 flex-wrap">
         <div data-date></div>
-        <a href="#/admin/orders/new" class="btn btn-primary text-sm shrink-0">+ New order</a>
+        <a href="/admin/orders/new" class="btn btn-primary text-sm shrink-0">+ New order</a>
       </div>
     </header>
 
@@ -35,7 +37,10 @@ export async function AdminDashboard() {
     <div data-pipeline class="mb-5"></div>
 
     <div class="grid gap-4 lg:grid-cols-3 items-start">
-      <section data-recent class="card p-5 sm:p-6 lg:col-span-2"></section>
+      <div class="space-y-4 lg:col-span-2">
+        <section data-recent class="card p-5 sm:p-6"></section>
+        <section data-health class="card p-5 sm:p-6"></section>
+      </div>
       <div class="grid gap-4">
         <section data-low-stock class="card p-5 sm:p-6"></section>
         <section data-catalog   class="card p-5 sm:p-6"></section>
@@ -47,6 +52,7 @@ export async function AdminDashboard() {
   const kpisEl     = root.querySelector('[data-kpis]');
   const pipelineEl = root.querySelector('[data-pipeline]');
   const recentEl   = root.querySelector('[data-recent]');
+  const healthEl   = root.querySelector('[data-health]');
   const lowEl      = root.querySelector('[data-low-stock]');
   const catEl      = root.querySelector('[data-catalog]');
 
@@ -57,8 +63,8 @@ export async function AdminDashboard() {
   dateSlot.appendChild(dr.el);
   currentRange = dr.getValue();
 
-  // Side panels never depend on the date filter — load once.
   loadCatalogPanels(lowEl, catEl);
+  loadHealthPanel(healthEl);
 
   await reloadOrderViews();
 
@@ -92,17 +98,21 @@ function kpiCards(stats, prior) {
   const by = stats.by_status || {};
   const byPrior = prior.by_status || {};
 
-  const revenue      = sumTotals(by, REVENUE_KEYS);
-  const revenuePrior = sumTotals(byPrior, REVENUE_KEYS);
-  const orders       = sumCounts(by, STATUS_KEYS);
-  const ordersPrior  = sumCounts(byPrior, STATUS_KEYS);
-  const avg          = orders ? revenue / orders : 0;
-  const avgPrior     = ordersPrior ? revenuePrior / ordersPrior : 0;
+  // Use accurate SQL net_revenue (approved + shipped + delivered) and AOV (divided by active orders),
+  // with fallback for older DB schemas prior to migration 033.
+  const revenue      = stats.net_revenue != null ? Number(stats.net_revenue) : sumTotals(by, REVENUE_KEYS);
+  const revenuePrior = prior.net_revenue != null ? Number(prior.net_revenue) : sumTotals(byPrior, REVENUE_KEYS);
+  const orders       = stats.active_order_count != null ? Number(stats.active_order_count) : sumCounts(by, REVENUE_KEYS);
+  const ordersPrior  = prior.active_order_count != null ? Number(prior.active_order_count) : sumCounts(byPrior, REVENUE_KEYS);
+  const totalOrders  = sumCounts(by, STATUS_KEYS);
+  const totalPrior   = sumCounts(byPrior, STATUS_KEYS);
+  const avg          = stats.avg_order_value != null ? Number(stats.avg_order_value) : (orders ? revenue / orders : 0);
+  const avgPrior     = prior.avg_order_value != null ? Number(prior.avg_order_value) : (ordersPrior ? revenuePrior / ordersPrior : 0);
 
   return [
-    kpi('Revenue',     formatPrice(revenue), delta(revenue, revenuePrior), 'Approved + delivered'),
-    kpi('Orders',      String(orders),       delta(orders, ordersPrior),   'In selected range'),
-    kpi('Avg. order',  formatPrice(avg),     delta(avg, avgPrior),         'Revenue ÷ orders'),
+    kpi('Net revenue', formatPrice(revenue),   delta(revenue, revenuePrior), 'Approved + shipped + delivered'),
+    kpi('Orders',      String(totalOrders),    delta(totalOrders, totalPrior), `${orders} active / fulfilled`),
+    kpi('Avg. order',  formatPrice(avg),       delta(avg, avgPrior),          'Net revenue ÷ active orders'),
   ];
 }
 
@@ -143,7 +153,8 @@ function delta(curr, prior) {
 
 function pipelineBar(stats, range) {
   const by = stats.by_status || {};
-  const total = sumCounts(by, STATUS_KEYS);
+  const visibleKeys = STATUS_KEYS.filter((k) => k !== 'expired' || (by.expired?.count || 0) > 0);
+  const total = sumCounts(by, visibleKeys);
 
   const wrap = document.createElement('section');
   wrap.className = 'card p-5 sm:p-6';
@@ -154,7 +165,7 @@ function pipelineBar(stats, range) {
         <h2 class="font-semibold">Order pipeline</h2>
         <p class="muted text-xs mt-0.5">${total} order${total === 1 ? '' : 's'} in this range</p>
       </div>
-      <a href="#/admin/orders" class="text-xs muted hover:underline">All orders →</a>
+      <a href="/admin/orders" class="text-xs muted hover:underline">All orders →</a>
     </div>`;
 
   if (total === 0) {
@@ -162,12 +173,12 @@ function pipelineBar(stats, range) {
     return wrap;
   }
 
-  const segments = STATUS_KEYS
-    .map((key) => ({ key, count: by[key]?.count || 0, meta: STATUS_META[key] }))
+  const segments = visibleKeys
+    .map((key) => ({ key, count: by[key]?.count || 0, meta: STATUS_META[key] || STATUS_META.pending }))
     .filter((s) => s.count > 0);
 
   const qs = rangeQueryString(range);
-  const linkFor = (status) => `#/admin/orders?${qs ? qs + '&' : ''}status=${status}`;
+  const linkFor = (status) => `/admin/orders?${qs ? qs + '&' : ''}status=${status}`;
 
   const bar = `
     <div class="flex h-2.5 rounded-full overflow-hidden"
@@ -179,8 +190,8 @@ function pipelineBar(stats, range) {
       `).join('')}
     </div>
     <ul class="mt-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-      ${STATUS_KEYS.map((key) => {
-        const m = STATUS_META[key];
+      ${visibleKeys.map((key) => {
+        const m = STATUS_META[key] || STATUS_META.pending;
         const count = by[key]?.count || 0;
         return `
           <li>
@@ -217,7 +228,7 @@ function recentOrdersPanel(rows) {
     wrap.innerHTML = `
       <div class="flex items-center justify-between">
         <h2 class="font-semibold">Recent orders</h2>
-        <a href="#/admin/orders" class="text-xs muted hover:underline">All →</a>
+        <a href="/admin/orders" class="text-xs muted hover:underline">All →</a>
       </div>
       <p class="muted text-sm mt-3">No orders yet.</p>`;
     return wrap;
@@ -226,7 +237,7 @@ function recentOrdersPanel(rows) {
   wrap.innerHTML = `
     <div class="flex items-center justify-between mb-3">
       <h2 class="font-semibold">Recent orders</h2>
-      <a href="#/admin/orders" class="text-xs muted hover:underline">All →</a>
+      <a href="/admin/orders" class="text-xs muted hover:underline">All →</a>
     </div>
     <ul class="divide-y" style="border-color:var(--color-border)">
       ${rows.map(recentOrderRow).join('')}
@@ -239,7 +250,7 @@ function recentOrderRow(o) {
   const meta = STATUS_META[o.status] || STATUS_META.pending;
   return `
     <li>
-      <a href="#/admin/orders/${o.id}"
+      <a href="/admin/orders/${encodeURIComponent(o.id)}"
          class="flex items-center gap-3 py-3 group hover:bg-[color:var(--color-primary-soft)]
                 -mx-3 px-3 rounded-md transition">
         <div class="flex-1 min-w-0">
@@ -258,12 +269,106 @@ function recentOrderRow(o) {
   `;
 }
 
+/* ---------- System Health & Diagnostics Panel ---------- */
+
+async function loadHealthPanel(healthEl) {
+  healthEl.innerHTML = `
+    <div class="flex items-center justify-between mb-3">
+      <h2 class="font-semibold">System health &amp; diagnostics</h2>
+      <span class="text-xs muted">Checking…</span>
+    </div>`;
+
+  const clientDiags = getClientDiagnostics();
+  let health = null;
+  let dbOk = true;
+  let dbErr = null;
+  const started = performance.now();
+  try {
+    health = await getSystemHealth();
+  } catch (err) {
+    dbOk = false;
+    dbErr = err?.message || 'Database health check unavailable';
+  }
+  const latencyMs = Math.round(performance.now() - started);
+
+  const failedOutbox = health?.failed_notifications_24h ?? 0;
+  const pendingReviews = health?.pending_reviews ?? 0;
+  const pendingQuestions = health?.pending_questions ?? 0;
+  const expiredReservations = health?.active_reservations ?? 0;
+
+  healthEl.innerHTML = `
+    <div class="flex items-center justify-between gap-2 mb-3 flex-wrap">
+      <div class="flex items-center gap-2">
+        <h2 class="font-semibold">System health &amp; diagnostics</h2>
+        <span class="text-[11px] font-medium px-2 py-0.5 rounded-full"
+              style="background:${dbOk ? '#dcfce7' : '#fee2e2'}; color:${dbOk ? '#166534' : '#991b1b'}">
+          ${dbOk ? `Connected · ${latencyMs}ms` : 'Connection issue'}
+        </span>
+      </div>
+      <a href="/admin/notifications" class="text-xs muted hover:underline">Alerts →</a>
+    </div>
+
+    ${!dbOk ? `
+      <div class="p-3 rounded-lg text-xs mb-3 space-y-1" style="background:#fef2f2; color:#991b1b">
+        <div class="font-semibold">Database health RPC error: ${escapeHtml(dbErr)}</div>
+        <p>If your storefront shows connection errors, check your Supabase Dashboard — Free Tier projects auto-pause after 7 days of inactivity. Click <strong>Restore project</strong> in Supabase to bring the store back online.</p>
+      </div>
+    ` : `
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs mb-3">
+        <a href="/admin/notifications" class="rounded-md p-2.5 block" style="background:var(--color-bg); border:1px solid var(--color-border)">
+          <div class="muted">Alert failures (24h)</div>
+          <div class="text-base font-semibold mt-0.5" style="color:${failedOutbox > 0 ? '#b91c1c' : 'var(--color-text)'}">${failedOutbox}</div>
+        </a>
+        <a href="/admin/reviews" class="rounded-md p-2.5 block" style="background:var(--color-bg); border:1px solid var(--color-border)">
+          <div class="muted">Pending reviews</div>
+          <div class="text-base font-semibold mt-0.5">${pendingReviews}</div>
+        </a>
+        <a href="/admin/questions" class="rounded-md p-2.5 block" style="background:var(--color-bg); border:1px solid var(--color-border)">
+          <div class="muted">Pending questions</div>
+          <div class="text-base font-semibold mt-0.5">${pendingQuestions}</div>
+        </a>
+        <div class="rounded-md p-2.5" style="background:var(--color-bg); border:1px solid var(--color-border)">
+          <div class="muted">Reserved items</div>
+          <div class="text-base font-semibold mt-0.5">${expiredReservations}</div>
+        </div>
+      </div>
+    `}
+
+    ${clientDiags.length > 0 ? `
+      <div class="mt-3 pt-3 border-t" style="border-color:var(--color-border)">
+        <div class="flex items-center justify-between mb-2">
+          <span class="text-xs font-medium">Recent browser errors (${clientDiags.length})</span>
+          <button type="button" data-clear-diag class="text-xs muted hover:underline">Clear log</button>
+        </div>
+        <ul class="space-y-1.5 text-xs max-h-40 overflow-y-auto">
+          ${clientDiags.slice(0, 6).map((d) => `
+            <li class="p-2 rounded" style="background:var(--color-bg)">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-mono font-medium">${escapeHtml(d.context || d.kind)}</span>
+                <span class="muted text-[10px]">${timeAgo(d.at)}</span>
+              </div>
+              <div class="muted mt-0.5 break-words">${escapeHtml(d.hint || d.message)}</div>
+            </li>
+          `).join('')}
+        </ul>
+      </div>
+    ` : `
+      <p class="text-xs muted">No browser or network errors recorded in this session.</p>
+    `}
+  `;
+
+  healthEl.querySelector('[data-clear-diag]')?.addEventListener('click', () => {
+    clearClientDiagnostics();
+    loadHealthPanel(healthEl);
+  });
+}
+
 /* ---------- Catalog side panels ---------- */
 
 async function loadCatalogPanels(lowEl, catEl) {
   try {
     const [{ data: lowStock }, products, categories, reviews, questions] = await Promise.all([
-      supabase.from('products').select('id, name, stock').order('stock', { ascending: true }).limit(5),
+      supabase.from('products').select('id, name, stock, reserved_quantity').order('stock', { ascending: true }).limit(5),
       supabase.from('products').select('*',   { count: 'exact', head: true }),
       supabase.from('categories').select('*', { count: 'exact', head: true }),
       supabase.from('reviews').select('*',    { count: 'exact', head: true }),
@@ -273,7 +378,7 @@ async function loadCatalogPanels(lowEl, catEl) {
     lowEl.innerHTML = `
       <div class="flex items-center justify-between mb-3">
         <h2 class="font-semibold">Low stock</h2>
-        <a href="#/admin/products" class="text-xs muted hover:underline">Manage →</a>
+        <a href="/admin/products" class="text-xs muted hover:underline">Manage →</a>
       </div>
       ${(lowStock || []).length === 0
         ? `<p class="text-sm muted">No products yet.</p>`
@@ -284,10 +389,10 @@ async function loadCatalogPanels(lowEl, catEl) {
     catEl.innerHTML = `
       <h2 class="font-semibold mb-3">Catalog</h2>
       <dl class="grid grid-cols-2 gap-2.5 text-sm">
-        ${miniCount('Products',   products.count   ?? 0, '#/admin/products')}
-        ${miniCount('Categories', categories.count ?? 0, '#/admin/categories')}
-        ${miniCount('Reviews',    reviews.count    ?? 0, '#/admin/reviews')}
-        ${miniCount('Questions',  questions.count  ?? 0, '#/admin/questions')}
+        ${miniCount('Products',   products.count   ?? 0, '/admin/products')}
+        ${miniCount('Categories', categories.count ?? 0, '/admin/categories')}
+        ${miniCount('Reviews',    reviews.count    ?? 0, '/admin/reviews')}
+        ${miniCount('Questions',  questions.count  ?? 0, '/admin/questions')}
       </dl>`;
   } catch { /* non-fatal */ }
 }
@@ -302,13 +407,14 @@ function miniCount(label, value, href) {
 }
 
 function lowStockRow(p) {
-  const tone = p.stock <= 0 ? '#b91c1c'
-             : p.stock < 5  ? '#92400e'
+  const avail = availableStock(p);
+  const tone = avail <= 0 ? '#b91c1c'
+             : avail < 5  ? '#92400e'
              : 'var(--color-text-muted, var(--color-text))';
   return `
     <li class="py-2.5 flex items-center justify-between">
-      <a href="#/admin/products" class="text-sm hover:underline line-clamp-1 pr-3">${escapeHtml(p.name)}</a>
-      <span class="text-xs font-medium shrink-0" style="color:${tone}">${p.stock} in stock</span>
+      <a href="/admin/products/${encodeURIComponent(p.id)}" class="text-sm hover:underline line-clamp-1 pr-3">${escapeHtml(p.name)}</a>
+      <span class="text-xs font-medium shrink-0" style="color:${tone}">${avail} avail</span>
     </li>`;
 }
 

@@ -1,6 +1,7 @@
 import {
   getAdminOrder,
   updateOrderStatus,
+  verifyOrderPayment,
   updateOrderCharges,
   updateOrderTrackingId,
   updateAdminNote,
@@ -9,14 +10,15 @@ import {
 import { STATUS_META, ZONE_LABELS } from '../../services/orders.js';
 import { getBranding } from '../../services/branding.js';
 import { formatPrice } from '../../services/products.js';
-import { statusBadge } from '../../components/status-badge.js';
+import { statusBadge, paymentStatusBadge } from '../../components/status-badge.js';
 import { confirmDialog } from '../../components/dialog.js';
 import { showToast } from '../../components/toast.js';
 import { notifyPendingChanged } from '../../components/admin-layout.js';
 import { OrderChat } from '../../components/order-chat.js';
 import { escapeHtml } from '../../lib/dom.js';
+import { safeTelHref, safeImageSrc } from '../../lib/safe-url.js';
+import { computeCodDue } from '../../integrations/courier-csv.js';
 
-// Map of legal next statuses for each current status. Mirrors the SQL RPC.
 const NEXT = {
   pending:   ['approved', 'cancelled'],
   approved:  ['shipped',  'cancelled'],
@@ -24,6 +26,7 @@ const NEXT = {
   delivered: ['returned'],
   cancelled: [],
   returned:  [],
+  expired:   [],
 };
 
 export async function AdminOrderDetailPage(params) {
@@ -38,8 +41,6 @@ export async function AdminOrderDetailPage(params) {
     return root;
   }
 
-  // First-time view marks the order as seen so it stops counting toward the
-  // sidebar badge. Deferred so the AdminLayout has registered itself first.
   if (order.status === 'pending' && !order.viewed_at) {
     setTimeout(async () => {
       await markOrderViewed(order.id);
@@ -59,15 +60,16 @@ export async function AdminOrderDetailPage(params) {
     const nexts = NEXT[order.status] || [];
 
     wrap.innerHTML = `
-      <header class="mb-6 flex items-end justify-between flex-wrap gap-3">
+      <header class="mb-6 flex items-end justify-between flex-wrap gap-3 no-print">
         <div>
-          <a href="#/admin/orders" class="text-sm muted hover:underline">← All orders</a>
+          <a href="/admin/orders" class="text-sm muted hover:underline">← All orders</a>
           <h1 class="mt-1 text-2xl sm:text-3xl font-bold tracking-tight font-mono">
             ${escapeHtml(order.order_number)}
           </h1>
           <p class="muted text-sm mt-1">Placed ${escapeHtml(placed)}</p>
         </div>
-        <div class="flex items-center gap-2">
+        <div class="flex items-center gap-2 flex-wrap">
+          <button type="button" data-print-slip class="btn btn-ghost text-xs">Print packing slip</button>
           ${order.source === 'admin'
             ? `<span class="text-xs font-medium px-2 py-1 rounded-full"
                      style="background:#ede9fe;color:#5b21b6">Admin order</span>`
@@ -77,9 +79,10 @@ export async function AdminOrderDetailPage(params) {
         </div>
       </header>
 
-      <div class="grid lg:grid-cols-[1fr_320px] gap-6 items-start">
+      <div class="grid lg:grid-cols-[1fr_320px] gap-6 items-start no-print">
         <div class="space-y-6">
           ${customerCard(order)}
+          ${paymentCard(order)}
           ${adminNoteCard(order)}
           ${itemsCard(order)}
           ${chargesCard(order)}
@@ -90,11 +93,41 @@ export async function AdminOrderDetailPage(params) {
           ${actionsCard(order, nexts, meta)}
         </aside>
       </div>
+
+      ${packingSlipMarkup(order)}
     `;
+
+    wrap.querySelector('[data-print-slip]')?.addEventListener('click', () => window.print());
 
     /* Wire status transition buttons. */
     wrap.querySelectorAll('[data-action]').forEach((btn) => {
       btn.addEventListener('click', () => handleAction(btn.dataset.action));
+    });
+
+    /* Wire payment verification buttons. */
+    wrap.querySelectorAll('[data-pay-action]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const nextStatus = btn.dataset.payAction;
+        const ok = await confirmDialog({
+          title: `Mark payment as ${nextStatus}?`,
+          message: nextStatus === 'verified'
+            ? 'Confirm that you have checked your bKash/Nagad/Rocket statement and received this payment.'
+            : `Payment status will be updated to "${nextStatus}".`,
+          confirmText: `Mark ${nextStatus}`,
+          variant: nextStatus === 'rejected' ? 'danger' : 'default',
+        });
+        if (!ok) return;
+        btn.disabled = true;
+        try {
+          await verifyOrderPayment({ orderId: order.id, newStatus: nextStatus });
+          showToast(`Payment → ${nextStatus}`, { variant: 'success' });
+          order = await getAdminOrder(order.id);
+          rerender();
+        } catch (err) {
+          showToast(err.message || 'Payment update failed', { variant: 'error' });
+          btn.disabled = false;
+        }
+      });
     });
 
     /* Wire "Edit" tracking ID button. */
@@ -180,9 +213,7 @@ export async function AdminOrderDetailPage(params) {
     } else if (action === 'cancelled') {
       const ok = await confirmDialog({
         title: 'Cancel this order?',
-        message: order.status === 'approved'
-          ? 'Stock will be returned to inventory. This cannot be undone.'
-          : 'The order will be marked cancelled. This cannot be undone.',
+        message: 'Reserved or deducted stock will be restored to inventory. This cannot be undone.',
         confirmText: 'Cancel order',
         cancelText: 'Keep',
         variant: 'danger',
@@ -190,19 +221,13 @@ export async function AdminOrderDetailPage(params) {
       if (!ok) return;
       await applyTransition('cancelled');
     } else if (action === 'returned') {
-      const ok = await confirmDialog({
-        title: 'Mark as returned?',
-        message: 'Stock will be returned to inventory.',
-        confirmText: 'Mark returned',
-        variant: 'danger',
-      });
-      if (!ok) return;
-      await applyTransition('returned');
+      const restockChoice = await promptReturnRestock(order.status === 'delivered');
+      if (restockChoice === null) return;
+      await applyTransition('returned', { restock: restockChoice });
     } else {
-      // approved, delivered: simple confirm.
       const map = {
-        approved:  { title: 'Approve this order?',  message: 'Stock will be deducted now.', confirm: 'Approve' },
-        delivered: { title: 'Mark as delivered?',   message: 'The order is complete.',      confirm: 'Mark delivered' },
+        approved:  { title: 'Approve this order?',  message: 'Stock reservation will be converted to a confirmed sale.', confirm: 'Approve' },
+        delivered: { title: 'Mark as delivered?',   message: 'Marks this order as completed.', confirm: 'Mark delivered' },
       };
       const cfg = map[action];
       const ok = await confirmDialog({
@@ -214,9 +239,9 @@ export async function AdminOrderDetailPage(params) {
     }
   }
 
-  async function applyTransition(newStatus, { trackingId } = {}) {
+  async function applyTransition(newStatus, { trackingId, restock = true } = {}) {
     try {
-      await updateOrderStatus({ orderId: order.id, newStatus, trackingId });
+      await updateOrderStatus({ orderId: order.id, newStatus, trackingId, restock });
       showToast(`Status → ${newStatus}`, { variant: 'success' });
       order = await getAdminOrder(order.id);
       notifyPendingChanged();
@@ -242,7 +267,7 @@ export async function AdminOrderDetailPage(params) {
 function customerCard(order) {
   const phoneDigits = (order.customer_phone || '').replace(/\D/g, '');
   const waLink = phoneDigits ? `https://wa.me/${toBdInternational(phoneDigits)}` : null;
-  const telLink = phoneDigits ? `tel:${order.customer_phone}` : null;
+  const telLink = safeTelHref(order.customer_phone);
   return `
     <div class="card p-5 sm:p-6">
       <h2 class="font-semibold mb-3">Customer</h2>
@@ -252,8 +277,8 @@ function customerCard(order) {
           <dt class="muted w-20 shrink-0">Phone</dt>
           <dd class="flex-1">
             ${escapeHtml(order.customer_phone)}
-            ${telLink   ? `<a href="${telLink}" class="ml-3 text-xs hover:underline" style="color:var(--color-primary)">Call</a>` : ''}
-            ${waLink    ? `<a href="${waLink}" target="_blank" rel="noopener" class="ml-2 text-xs hover:underline" style="color:var(--color-primary)">WhatsApp</a>` : ''}
+            ${telLink ? `<a href="${escapeHtml(telLink)}" class="ml-3 text-xs hover:underline" style="color:var(--color-primary)">Call</a>` : ''}
+            ${waLink  ? `<a href="${escapeHtml(waLink)}" target="_blank" rel="noopener noreferrer" class="ml-2 text-xs hover:underline" style="color:var(--color-primary)">WhatsApp</a>` : ''}
           </dd>
         </div>
         <div class="flex gap-3"><dt class="muted w-20 shrink-0">Address</dt><dd class="whitespace-pre-line">${escapeHtml(order.customer_address)}</dd></div>
@@ -264,6 +289,65 @@ function customerCard(order) {
           ? `<div class="flex gap-3"><dt class="muted w-20 shrink-0">Note</dt><dd>${escapeHtml(order.customer_note)}</dd></div>`
           : ''}
       </dl>
+    </div>
+  `;
+}
+
+const PAYMENT_METHOD_LABELS = {
+  cod: 'Cash on Delivery (COD)',
+  bkash_manual: 'bKash (Manual Advance)',
+  nagad_manual: 'Nagad (Manual Advance)',
+  rocket_manual: 'Rocket (Manual Advance)',
+};
+
+function paymentCard(order) {
+  const method = order.payment_method || 'cod';
+  const isManual = method !== 'cod';
+  const status = order.payment_status || 'unpaid';
+  const codDue = computeCodDue(order);
+  const canVerify = status === 'pending_verification' || status === 'unpaid';
+  const canReject = status === 'pending_verification';
+  const canRefund = status === 'verified';
+
+  return `
+    <div class="card p-5 sm:p-6">
+      <div class="flex items-center justify-between gap-2 mb-3 flex-wrap">
+        <h2 class="font-semibold">Payment</h2>
+        ${paymentStatusBadge(status)}
+      </div>
+      <dl class="text-sm space-y-2">
+        <div class="flex justify-between gap-3">
+          <dt class="muted">Method</dt>
+          <dd class="font-medium">${escapeHtml(PAYMENT_METHOD_LABELS[method] || method)}</dd>
+        </div>
+        ${Number(order.advance_amount) > 0 ? `
+          <div class="flex justify-between gap-3">
+            <dt class="muted">Submitted advance</dt>
+            <dd class="font-medium">${formatPrice(order.advance_amount)}</dd>
+          </div>` : ''}
+        ${order.payment_sender ? `
+          <div class="flex justify-between gap-3">
+            <dt class="muted">Sender number</dt>
+            <dd class="font-mono">${escapeHtml(order.payment_sender)}</dd>
+          </div>` : ''}
+        ${order.payment_trx_id ? `
+          <div class="flex justify-between gap-3">
+            <dt class="muted">Transaction ID (TrxID)</dt>
+            <dd class="font-mono font-semibold">${escapeHtml(order.payment_trx_id)}</dd>
+          </div>` : ''}
+        <div class="flex justify-between gap-3 pt-2 border-t" style="border-color:var(--color-border)">
+          <dt class="muted font-medium">COD due on delivery</dt>
+          <dd class="font-semibold" style="color:var(--color-primary)">${formatPrice(codDue)}</dd>
+        </div>
+      </dl>
+
+      ${isManual ? `
+        <div class="mt-4 pt-3 border-t flex flex-wrap gap-2" style="border-color:var(--color-border)">
+          ${canVerify ? `<button type="button" data-pay-action="verified" class="btn btn-primary text-xs">Verify payment</button>` : ''}
+          ${canReject ? `<button type="button" data-pay-action="rejected" class="btn btn-ghost text-xs" style="color:#b91c1c">Reject TrxID</button>` : ''}
+          ${canRefund ? `<button type="button" data-pay-action="refunded" class="btn btn-ghost text-xs">Mark refunded</button>` : ''}
+        </div>
+      ` : ''}
     </div>
   `;
 }
@@ -299,12 +383,14 @@ function itemsCard(order) {
           </tr>
         </thead>
         <tbody>
-          ${(order.items || []).map((it) => `
+          ${(order.items || []).map((it) => {
+            const thumb = safeImageSrc(it.image_url);
+            return `
             <tr class="border-b" style="border-color:var(--color-border)">
               <td class="py-2.5">
                 <div class="flex items-center gap-3">
-                  ${it.image_url
-                    ? `<img src="${escapeHtml(it.image_url)}" alt=""
+                  ${thumb
+                    ? `<img src="${escapeHtml(thumb)}" alt=""
                             class="w-10 h-10 rounded object-cover shrink-0"
                             style="border:1px solid var(--color-border);background:var(--color-surface)" />`
                     : `<div class="w-10 h-10 rounded shrink-0"
@@ -320,8 +406,8 @@ function itemsCard(order) {
               <td class="py-2.5 text-right">${formatPrice(it.product_price)}</td>
               <td class="py-2.5 text-right">${it.quantity}</td>
               <td class="py-2.5 text-right font-medium">${formatPrice(it.line_total)}</td>
-            </tr>
-          `).join('')}
+            </tr>`;
+          }).join('')}
         </tbody>
       </table>
     </div>
@@ -389,17 +475,83 @@ function eventsCard(order) {
   `;
 }
 
-// Action labels + hints shown in the sidebar. Hints describe the side effect
-// so the admin knows what they're committing to before clicking.
+function packingSlipMarkup(order) {
+  const brand = getBranding();
+  const codDue = computeCodDue(order);
+  const placed = new Date(order.placed_at).toLocaleString();
+  return `
+    <section id="packing-slip" class="hidden print:block p-6 text-black bg-white">
+      <div class="flex items-start justify-between border-b border-black pb-4 mb-4">
+        <div>
+          <h1 class="text-xl font-bold">${escapeHtml(brand.site_name || 'Store')}</h1>
+          <p class="text-xs">Packing Slip &amp; Delivery Invoice</p>
+        </div>
+        <div class="text-right">
+          <div class="font-mono text-lg font-bold">${escapeHtml(order.order_number)}</div>
+          <div class="text-xs">${escapeHtml(placed)}</div>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 gap-4 mb-5 text-sm">
+        <div>
+          <div class="text-xs uppercase font-semibold">Deliver To</div>
+          <div class="font-bold mt-1">${escapeHtml(order.customer_name)}</div>
+          <div class="font-mono">${escapeHtml(order.customer_phone)}</div>
+          <div class="whitespace-pre-line mt-1">${escapeHtml(order.customer_address)}</div>
+          ${order.delivery_zone ? `<div class="text-xs mt-1">Zone: ${escapeHtml(zoneLabelOf(order.delivery_zone))}</div>` : ''}
+        </div>
+        <div class="text-right">
+          <div class="text-xs uppercase font-semibold">Cash to Collect (COD)</div>
+          <div class="text-2xl font-bold mt-1">${formatPrice(codDue)}</div>
+          ${order.payment_status === 'verified' && Number(order.advance_amount) > 0
+            ? `<div class="text-xs mt-1">Verified advance paid: ${formatPrice(order.advance_amount)}</div>`
+            : ''}
+          ${order.tracking_id ? `<div class="text-xs font-mono mt-1">Tracking: ${escapeHtml(order.tracking_id)}</div>` : ''}
+        </div>
+      </div>
+
+      <table class="w-full text-sm border-collapse mb-4">
+        <thead>
+          <tr class="border-b border-black">
+            <th class="text-left py-1.5">Item</th>
+            <th class="text-right py-1.5">Qty</th>
+            <th class="text-right py-1.5">Price</th>
+            <th class="text-right py-1.5">Total</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${(order.items || []).map((it) => `
+            <tr class="border-b border-gray-300">
+              <td class="py-1.5">${escapeHtml(it.product_name)}</td>
+              <td class="py-1.5 text-right">${it.quantity}</td>
+              <td class="py-1.5 text-right">${formatPrice(it.product_price)}</td>
+              <td class="py-1.5 text-right">${formatPrice(it.line_total)}</td>
+            </tr>
+          `).join('')}
+        </tbody>
+      </table>
+
+      <div class="ml-auto w-60 text-sm space-y-1">
+        <div class="flex justify-between"><span>Subtotal</span><span>${formatPrice(order.subtotal)}</span></div>
+        ${Number(order.discount_amount) > 0 ? `<div class="flex justify-between"><span>Discount</span><span>− ${formatPrice(order.discount_amount)}</span></div>` : ''}
+        <div class="flex justify-between"><span>Delivery</span><span>${formatPrice(order.charge_amount)}</span></div>
+        <div class="flex justify-between font-bold border-t border-black pt-1"><span>Order Total</span><span>${formatPrice(order.total_amount)}</span></div>
+      </div>
+
+      ${order.customer_note ? `<div class="mt-4 text-xs border-t pt-2"><strong>Customer Note:</strong> ${escapeHtml(order.customer_note)}</div>` : ''}
+    </section>
+  `;
+}
+
 const ACTION_CONFIG = {
-  approved:  { label: 'Approve order',     hint: 'Stock will be deducted now.',          primary: true,  danger: false },
-  shipped:   { label: 'Ship order',        hint: 'You\'ll be asked for a tracking ID.',  primary: true,  danger: false },
-  delivered: { label: 'Mark as delivered', hint: 'Marks the order as completed.',        primary: true,  danger: false },
-  cancelled: { label: 'Cancel order',      hint: 'Stock is restored if it was deducted.',primary: false, danger: true  },
-  returned:  { label: 'Mark as returned',  hint: 'Stock is restored to inventory.',      primary: false, danger: true  },
+  approved:  { label: 'Approve order',     hint: 'Converts reservation into a confirmed sale.', primary: true,  danger: false },
+  shipped:   { label: 'Ship order',        hint: 'You\'ll be asked for a tracking ID.',        primary: true,  danger: false },
+  delivered: { label: 'Mark as delivered', hint: 'Marks the order as completed.',              primary: true,  danger: false },
+  cancelled: { label: 'Cancel order',      hint: 'Releases reserved or deducted stock.',       primary: false, danger: true  },
+  returned:  { label: 'Mark as returned',  hint: 'Optionally restores resalable stock.',       primary: false, danger: true  },
 };
 
-function actionsCard(order, nexts, meta) {
+function actionsCard(order, nexts) {
   if (nexts.length === 0) {
     return `
       <div class="card p-5 sm:p-6">
@@ -422,7 +574,7 @@ function actionsCard(order, nexts, meta) {
       <div class="mt-2 mb-5">${statusBadge(order.status)}</div>
 
       ${order.status === 'pending'
-        ? `<a href="#/admin/orders/${order.id}/edit"
+        ? `<a href="/admin/orders/${encodeURIComponent(order.id)}/edit"
               class="btn btn-ghost w-full justify-center text-sm mb-4">Edit order</a>`
         : ''}
 
@@ -462,10 +614,6 @@ function actionButton(next) {
   `;
 }
 
-// WhatsApp's wa.me link wants an international-format number with no plus
-// sign. Customers in Bangladesh typically enter `01XXXXXXXXX` (11 digits with
-// a leading 0). We rewrite that to `8801XXXXXXXXX`. Numbers already in
-// `880…` form are passed through.
 function toBdInternational(digits) {
   if (!digits) return '';
   if (digits.startsWith('880')) return digits;
@@ -480,11 +628,47 @@ function zoneLabelOf(zone) {
   return ZONE_LABELS[zone] || zone;
 }
 
-/* ---------- Tracking ID prompt ---------- */
+function promptReturnRestock(wasDelivered) {
+  return new Promise((resolve) => {
+    const backdrop = document.createElement('div');
+    backdrop.className = 'fixed inset-0 z-50 flex items-center justify-center p-4';
+    backdrop.style.background = 'rgb(15 17 13 / 0.45)';
+    backdrop.style.backdropFilter = 'blur(4px)';
+
+    const modal = document.createElement('div');
+    modal.className = 'card w-full max-w-sm p-6 shadow-lg';
+    modal.innerHTML = `
+      <h2 class="text-base font-semibold">Mark order as returned?</h2>
+      <p class="muted text-sm mt-1">
+        ${wasDelivered
+          ? 'Only restore stock if the returned items are undamaged and resalable.'
+          : 'The shipment was returned before delivery.'}
+      </p>
+      <label class="mt-4 flex items-center gap-2.5 text-sm cursor-pointer">
+        <input type="checkbox" data-restock ${wasDelivered ? '' : 'checked'}
+               class="w-4 h-4" style="accent-color:var(--color-primary)" />
+        <span>Restore items to sellable stock</span>
+      </label>
+      <div class="mt-5 flex justify-end gap-2">
+        <button data-cancel class="btn btn-ghost">Cancel</button>
+        <button data-ok class="btn btn-primary" style="background:#b91c1c">Mark returned</button>
+      </div>
+    `;
+    backdrop.appendChild(modal);
+    document.body.appendChild(backdrop);
+
+    const close = (val) => { backdrop.remove(); resolve(val); };
+    backdrop.addEventListener('click', (e) => { if (e.target === backdrop) close(null); });
+    modal.querySelector('[data-cancel]').addEventListener('click', () => close(null));
+    modal.querySelector('[data-ok]').addEventListener('click', () => {
+      close(modal.querySelector('[data-restock]').checked);
+    });
+  });
+}
 
 function promptTrackingId({
   title = 'Enter tracking ID',
-  message = 'Required to mark this order as shipped. Customers can search using either the order ID or this tracking ID.',
+  message = 'Required to mark this order as shipped. Customers can check their tracking status anytime.',
   initialValue = '',
   confirmText = 'Ship order',
 } = {}) {
@@ -501,7 +685,7 @@ function promptTrackingId({
       <p class="muted text-sm mt-1">${escapeHtml(message)}</p>
       <input data-tid class="input mt-4" maxlength="300" autofocus
              value="${escapeHtml(initialValue)}"
-             placeholder="e.g. RX-1234567890 or full URL" />
+             placeholder="e.g. SF-1234567890 or courier URL" />
       <p data-err class="text-xs mt-1 hidden" style="color:#b91c1c">Tracking ID is required.</p>
       <div class="mt-5 flex justify-end gap-2">
         <button data-cancel class="btn btn-ghost">Cancel</button>

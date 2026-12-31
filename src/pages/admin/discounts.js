@@ -3,10 +3,13 @@ import {
   createCode,
   updateCode,
   setActive,
+  deleteCode,
 } from '../../services/discounts.js';
 import { Toggle } from '../../components/toggle.js';
+import { confirmDialog } from '../../components/dialog.js';
 import { showToast } from '../../components/toast.js';
 import { escapeHtml } from '../../lib/dom.js';
+import { toLocalDatetimeInput, fromLocalDatetimeInput } from '../../lib/datetime.js';
 import { formatPrice } from '../../services/products.js';
 
 export async function AdminDiscountsPage() {
@@ -62,7 +65,7 @@ export async function AdminDiscountsPage() {
     } finally {
       btn.disabled = false; btn.textContent = 'Create';
     }
-  }, 'Create');
+  });
 
   function rerender() {
     summaryEl.textContent = codes.length === 0
@@ -102,30 +105,52 @@ export async function AdminDiscountsPage() {
     };
     mountToggle();
 
-    wrap.querySelector('[data-edit]').addEventListener('click', () => {
-      const editing = wrap.querySelector('[data-edit-form]');
-      if (editing) { editing.remove(); return; }
-      const form = document.createElement('form');
-      form.dataset.editForm = '';
-      form.className = 'p-4 border-t grid sm:grid-cols-2 gap-3';
-      form.style.borderColor = 'var(--color-border)';
-      form.innerHTML = formFields(code, 'edit');
-      wireForm(form, async (payload, btn) => {
-        btn.disabled = true; btn.textContent = 'Saving…';
+    // Event delegation ensures Edit / Delete keep working after inline summary re-renders!
+    wrap.addEventListener('click', async (e) => {
+      if (e.target.closest('[data-edit]')) {
+        const editing = wrap.querySelector('[data-edit-form]');
+        if (editing) { editing.remove(); return; }
+        const form = document.createElement('form');
+        form.dataset.editForm = '';
+        form.className = 'p-4 border-t grid sm:grid-cols-2 gap-3';
+        form.style.borderColor = 'var(--color-border)';
+        form.innerHTML = formFields(code, 'edit');
+        wireForm(form, async (payload, btn) => {
+          btn.disabled = true; btn.textContent = 'Saving…';
+          try {
+            const updated = await updateCode(code.id, payload);
+            Object.assign(code, updated);
+            form.remove();
+            wrap.querySelector('[data-row-summary]').innerHTML = rowSummaryInner(code);
+            mountToggle();
+            showToast('Promo code updated', { variant: 'success' });
+          } catch (err) {
+            showToast(friendlyError(err), { variant: 'error' });
+          } finally {
+            btn.disabled = false; btn.textContent = 'Save';
+          }
+        });
+        wrap.appendChild(form);
+        return;
+      }
+
+      if (e.target.closest('[data-delete]')) {
+        const ok = await confirmDialog({
+          title: `Delete "${code.code}"?`,
+          message: 'Customers will no longer be able to use this promo code.',
+          confirmText: 'Delete',
+          variant: 'danger',
+        });
+        if (!ok) return;
         try {
-          const updated = await updateCode(code.id, payload);
-          Object.assign(code, updated);
-          form.remove();
-          wrap.querySelector('[data-row-summary]').innerHTML = rowSummaryInner(code);
-          mountToggle();
-          showToast('Promo code updated', { variant: 'success' });
+          await deleteCode(code.id);
+          codes = codes.filter((c) => c.id !== code.id);
+          rerender();
+          showToast('Promo code deleted', { variant: 'success' });
         } catch (err) {
-          showToast(friendlyError(err), { variant: 'error' });
-        } finally {
-          btn.disabled = false; btn.textContent = 'Save';
+          showToast(err.message || 'Delete failed', { variant: 'error' });
         }
-      }, 'Save');
-      wrap.appendChild(form);
+      }
     });
 
     return wrap;
@@ -137,7 +162,7 @@ export async function AdminDiscountsPage() {
 
 function rowSummary(code) {
   return `
-    <div data-row-summary class="px-4 py-3 flex items-center gap-4">
+    <div data-row-summary class="px-4 py-3 flex items-center gap-3">
       ${rowSummaryInner(code)}
     </div>`;
 }
@@ -160,7 +185,8 @@ function rowSummaryInner(code) {
       </div>
     </div>
     <div data-active-toggle class="shrink-0"></div>
-    <button type="button" data-edit class="btn btn-outline shrink-0">Edit</button>
+    <button type="button" data-edit class="btn btn-outline shrink-0 text-xs">Edit</button>
+    <button type="button" data-delete class="btn btn-ghost shrink-0 text-xs" style="color:#b91c1c" aria-label="Delete">✕</button>
   `;
 }
 
@@ -175,7 +201,6 @@ function formatWindow(code) {
 
 function formFields(c, prefix) {
   const v = (k, fallback = '') => escapeHtml(c[k] != null ? String(c[k]) : fallback);
-  const dt = (k) => c[k] ? new Date(c[k]).toISOString().slice(0, 16) : '';
   return `
     <div>
       <label class="label">Code</label>
@@ -212,12 +237,12 @@ function formFields(c, prefix) {
     <div>
       <label class="label">Valid from</label>
       <input data-field="validFrom" type="datetime-local" class="input"
-             value="${dt('valid_from')}" />
+             value="${escapeHtml(toLocalDatetimeInput(c.valid_from))}" />
     </div>
     <div>
       <label class="label">Valid until</label>
       <input data-field="validUntil" type="datetime-local" class="input"
-             value="${dt('valid_until')}" />
+             value="${escapeHtml(toLocalDatetimeInput(c.valid_until))}" />
     </div>
     <div class="sm:col-span-2 pt-2 border-t" style="border-color:var(--color-border)">
       <label class="flex items-center gap-2 text-sm">
@@ -241,7 +266,7 @@ function formFields(c, prefix) {
   `;
 }
 
-function wireForm(form, onSubmit, label) {
+function wireForm(form, onSubmit) {
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const get = (name) => form.querySelector(`[data-field="${name}"]`)?.value;
@@ -253,8 +278,8 @@ function wireForm(form, onSubmit, label) {
       minSubtotal: get('minSubtotal'),
       usageLimit: get('usageLimit'),
       perCustomerLimit: get('perCustomerLimit'),
-      validFrom: get('validFrom') ? new Date(get('validFrom')).toISOString() : null,
-      validUntil: get('validUntil') ? new Date(get('validUntil')).toISOString() : null,
+      validFrom: fromLocalDatetimeInput(get('validFrom')),
+      validUntil: fromLocalDatetimeInput(get('validUntil')),
       featured: !!featuredEl?.checked,
       description: get('description'),
     };

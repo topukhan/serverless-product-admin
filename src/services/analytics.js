@@ -1,44 +1,26 @@
-import { supabase } from './supabase.js';
-import { getCachedCustomerProfile, onCustomerAuthChange } from './customer-auth.js';
-
-// Lightweight self-hosted analytics.
-//
-// Public API (intentionally tiny — keep the surface stable so callers
-// don't break when internals change):
-//   - initAnalytics()                 idempotent boot; wires page views + clicks
-//   - track(event, props?)            queue an event; flushed in batches
-//   - flushAnalytics({ beacon? })     force a flush (used on visibility hide)
-//
-// Design:
-//   - Events live in a localStorage queue. Flushed on a timer, on
-//     visibility change, and after each track() if the batch is ready.
-//   - Failures keep events in the queue (best-effort delivery; we never
-//     block the UI on a network call).
-//   - Session id is a v4 uuid in localStorage. Customer id attaches
-//     automatically when known.
-//   - Instrumentation is delegated via [data-track] attributes so
-//     adding/removing tracking points stays a one-line change.
-//   - The only DB contract is the track_events_batch RPC. Removing this
-//     module from the app should not break anything else.
+import { supabase, isSupabaseConfigured } from './supabase.js';
+import { getCustomerToken, onCustomerAuthChange } from './customer-auth.js';
 
 const SESSION_KEY = 'analytics_session_v1';
 const QUEUE_KEY   = 'analytics_queue_v1';
-const FLUSH_MS    = 10_000;
+const FLUSH_MS    = 15_000;
 const MAX_QUEUE   = 200;
 const MAX_BATCH   = 50;
+const BASE_BACKOFF_MS = 2_000;
+const MAX_BACKOFF_MS  = 60_000;
 
 let inited = false;
 let cachedSessionId = null;
 let flushTimer = null;
+let retryTimer = null;
+let inFlight = false;
+let consecutiveFailures = 0;
 let pageEnteredAt = 0;
 let lastPath = null;
 
-// ---------- internal helpers ----------
-
 function newId() {
-  // crypto.randomUUID() is everywhere we run, but guard just in case.
   if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID();
-  return 'xxxxxxxxxxxx4xxxyxxxxxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
     const r = (Math.random() * 16) | 0;
     return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
   });
@@ -68,24 +50,24 @@ function writeQueue(arr) {
 }
 
 function currentPath() {
-  return location.hash || '#/';
+  if (location.hash && location.hash.startsWith('#/')) {
+    return location.hash.slice(1);
+  }
+  return location.pathname + (location.search || '');
 }
 
-// ---------- public API ----------
-
 export function track(event, props = {}) {
-  if (!event) return;
-  const profile = getCachedCustomerProfile();
+  if (!event || !isSupabaseConfigured) return;
   const payload = {
-    session_id:  getSessionId(),
-    customer_id: profile?.customer_id || null,
-    event:       String(event),
-    path:        props.path  ?? currentPath(),
-    target:      props.target ?? null,
-    meta:        props.meta   ?? {},
-    occurred_at: new Date().toISOString(),
-    ua:          navigator.userAgent || '',
-    referrer:    document.referrer || '',
+    session_id:     getSessionId(),
+    customer_token: getCustomerToken(),
+    event:          String(event).slice(0, 64),
+    path:           props.path ?? currentPath(),
+    target:         props.target ?? null,
+    meta:           props.meta ?? {},
+    occurred_at:    new Date().toISOString(),
+    ua:             (navigator.userAgent || '').slice(0, 256),
+    referrer:       (document.referrer || '').slice(0, 512),
   };
   const q = readQueue();
   q.push(payload);
@@ -93,36 +75,52 @@ export function track(event, props = {}) {
   writeQueue(q);
 }
 
-export async function flushAnalytics({ beacon = false } = {}) {
+// In-flight locked + exponential backoff so offline/paused backends NEVER trigger retry storms.
+export async function flushAnalytics() {
+  if (!isSupabaseConfigured || inFlight) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
   const q = readQueue();
   if (!q.length) return;
+
+  inFlight = true;
   const batch = q.slice(0, MAX_BATCH);
-  // Optimistically dequeue. If the call fails we re-queue.
   writeQueue(q.slice(batch.length));
+
   try {
     const { error } = await supabase.rpc('track_events_batch', { events: batch });
     if (error) throw error;
+    consecutiveFailures = 0;
+
+    // Drain remaining batches gently if more exist.
+    if (readQueue().length) {
+      clearTimeout(retryTimer);
+      retryTimer = setTimeout(() => flushAnalytics(), 500);
+    }
   } catch {
-    // Network/RPC failure — re-queue (cap to MAX_QUEUE to avoid runaway growth).
+    consecutiveFailures += 1;
     const merged = batch.concat(readQueue());
     writeQueue(merged.slice(-MAX_QUEUE));
-  }
-  // If more to send, kick another flush soon.
-  if (readQueue().length) {
-    setTimeout(() => flushAnalytics({ beacon }), 250);
+
+    // Exponential backoff up to 60s; stop retrying aggressively while offline.
+    const delay = Math.min(MAX_BACKOFF_MS, BASE_BACKOFF_MS * Math.pow(2, consecutiveFailures - 1));
+    clearTimeout(retryTimer);
+    if (consecutiveFailures <= 5) {
+      retryTimer = setTimeout(() => flushAnalytics(), delay);
+    }
+  } finally {
+    inFlight = false;
   }
 }
 
 export function initAnalytics() {
-  if (inited) return;
+  if (inited || !isSupabaseConfigured) return;
   inited = true;
 
-  // 1) Auto page views on hash change. We also fire a 'page_leave' for
-  //    the previous path with its duration so the dashboard can compute
-  //    average time on page without a separate sessions table.
   function firePageView() {
     const path = currentPath();
-    const now  = Date.now();
+    if (path.startsWith('/admin')) return;
+    const now = Date.now();
     if (lastPath && pageEnteredAt) {
       track('page_leave', {
         path: lastPath,
@@ -133,51 +131,52 @@ export function initAnalytics() {
     pageEnteredAt = now;
     track('page_view', { path, meta: { from: document.referrer || null } });
   }
-  firePageView();
-  window.addEventListener('hashchange', firePageView);
 
-  // 2) Delegated click capture for any element with [data-track].
-  //    `data-track` is the canonical event target name.
-  //    `data-track-meta` is optional JSON (parsed lazily).
+  firePageView();
+  window.addEventListener('route:end', firePageView);
+
   document.addEventListener('click', (e) => {
-    const el = e.target.closest('[data-track]');
+    const el = e.target?.closest?.('[data-track]');
     if (!el) return;
     const target = el.getAttribute('data-track');
+    if (!target) return;
     let meta = {};
     const rawMeta = el.getAttribute('data-track-meta');
     if (rawMeta) { try { meta = JSON.parse(rawMeta); } catch {} }
     track('click', { target, meta });
   }, true);
 
-  // 3) Periodic flush.
   flushTimer = setInterval(() => flushAnalytics(), FLUSH_MS);
 
-  // 4) Flush when the tab is hidden (best chance to deliver pending
-  //    events before the user leaves).
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
-      // Also fire a page_leave for the current path so we don't lose its
-      // duration when the user closes the tab from this page.
       if (lastPath && pageEnteredAt) {
         track('page_leave', {
           path: lastPath,
           meta: { duration_ms: Date.now() - pageEnteredAt, reason: 'hidden' },
         });
       }
-      flushAnalytics({ beacon: true });
+      flushAnalytics();
     }
   });
 
-  // 5) When the customer logs in / out, flush so the next batch is
-  //    correctly attributed (logged-in events get customer_id).
+  window.addEventListener('online', () => {
+    consecutiveFailures = 0;
+    flushAnalytics();
+  });
+
   onCustomerAuthChange(() => { flushAnalytics(); });
 }
 
-// Test-only / opt-out hooks (no UI for these yet, but cheap to expose).
 export function _resetAnalyticsForTests() {
   inited = false;
+  inFlight = false;
+  consecutiveFailures = 0;
   cachedSessionId = null;
   if (flushTimer) clearInterval(flushTimer);
+  if (retryTimer) clearTimeout(retryTimer);
+  flushTimer = null;
+  retryTimer = null;
   try {
     localStorage.removeItem(SESSION_KEY);
     localStorage.removeItem(QUEUE_KEY);

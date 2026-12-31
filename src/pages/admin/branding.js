@@ -110,6 +110,9 @@ export async function AdminBrandingPage() {
     })
   );
 
+  // Always restore the active theme if the admin navigates away while previewing a draft theme.
+  root._unmount = () => restoreTheme();
+
   return root;
 }
 
@@ -737,8 +740,9 @@ function ThemesSection({ settings, themes, onActiveChanged, onThemesChanged }) {
           themes = themes.map((t) => (t.id === saved.id ? saved : t));
         }
         onThemesChanged(themes);
-        // If we edited the live theme, refresh from DB so cache matches.
+        // If we edited the live theme, refresh from DB; otherwise restore the live theme so preview doesn't stick.
         if (saved.id === activeId) await refreshBranding();
+        else restoreTheme();
         showToast(isNew ? 'Theme created' : 'Theme saved', { variant: 'success' });
         editorState = null;
         rerender();

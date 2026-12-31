@@ -5,21 +5,22 @@ import { escapeHtml } from '../lib/dom.js';
 
 const DISMISS_KEY = 'announcement_dismissed_v1';
 
-// Sitewide promo strip rendered above the header. Lazy-fetches featured
-// codes; hides itself entirely if none exist or the user dismissed it
-// in this session. Rotates between codes every 6s when multiple are live.
+function isDismissed() {
+  try { return !!sessionStorage.getItem(DISMISS_KEY); } catch { return false; }
+}
+function markDismissed() {
+  try { sessionStorage.setItem(DISMISS_KEY, '1'); } catch {}
+}
+
 export function AnnouncementBar() {
   const root = document.createElement('div');
   root.style.display = 'none';
-  if (sessionStorage.getItem(DISMISS_KEY)) return root;
-
-  // Render asynchronously so it doesn't block first paint of the header.
+  if (isDismissed()) return root;
   load(root);
   return root;
 }
 
 async function load(root) {
-  // Notice priority: a sitewide top_global notice takes the slot.
   if (await hasActiveNotice('top_global')) return;
   let codes = [];
   try { codes = await getFeaturedCodes(); } catch { return; }
@@ -27,8 +28,8 @@ async function load(root) {
 
   root.style.display = '';
   root.className = 'w-full text-sm';
-  root.style.background  = 'var(--color-primary)';
-  root.style.color       = 'var(--color-on-primary, #fff)';
+  root.style.background = 'var(--color-primary)';
+  root.style.color = 'var(--color-primary-fg, #fff)';
   root.style.borderBottom = '1px solid var(--color-border)';
 
   root.innerHTML = `
@@ -40,13 +41,11 @@ async function load(root) {
           <circle cx="6.5" cy="6.5" r="2.5"/><circle cx="17.5" cy="17.5" r="2.5"/>
         </svg>
       </span>
-      <div data-track class="flex-1 min-w-0 overflow-hidden">
+      <div data-bar-track class="flex-1 min-w-0 overflow-hidden">
         <div data-msg class="truncate text-center sm:text-left transition-opacity duration-200"></div>
       </div>
       <button data-close type="button" aria-label="Dismiss announcement"
-              class="shrink-0 inline-flex items-center justify-center w-7 h-7 rounded-full
-                     hover:bg-black/10 focus:outline-none focus:ring-2 focus:ring-white/40
-                     transition">
+              class="shrink-0 inline-flex items-center justify-center w-7 h-7 rounded-full hover:bg-black/10 transition">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
              stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
@@ -60,6 +59,7 @@ async function load(root) {
   const paint = () => {
     msgEl.style.opacity = '0';
     setTimeout(() => {
+      if (!root.isConnected) return;
       msgEl.innerHTML = renderMessage(codes[i % codes.length]);
       msgEl.style.opacity = '1';
     }, 180);
@@ -68,11 +68,15 @@ async function load(root) {
 
   let timer = null;
   if (codes.length > 1) {
-    timer = setInterval(() => { i++; paint(); }, 6000);
+    timer = setInterval(() => {
+      if (!root.isConnected) { clearInterval(timer); timer = null; return; }
+      i++;
+      paint();
+    }, 6000);
   }
 
   root.querySelector('[data-close]').addEventListener('click', () => {
-    sessionStorage.setItem(DISMISS_KEY, '1');
+    markDismissed();
     if (timer) clearInterval(timer);
     root.style.transition = 'opacity 160ms ease, max-height 200ms ease';
     root.style.overflow = 'hidden';

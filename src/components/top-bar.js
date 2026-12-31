@@ -1,10 +1,7 @@
 import { getBranding } from '../services/branding.js';
 import { escapeHtml } from '../lib/dom.js';
+import { safeHref, safeTelHref } from '../lib/safe-url.js';
 
-// Admin-managed strip rendered at the very top of every public page.
-// Phone number on the left, CTA button on the right (typically a WhatsApp
-// link). Hidden entirely when top_bar_enabled is false or both sides are
-// blank.
 export function TopBar() {
   const b = getBranding();
   const root = document.createElement('div');
@@ -12,15 +9,16 @@ export function TopBar() {
 
   const phone = (b.top_bar_phone || '').trim();
   const label = (b.top_bar_button_label || '').trim();
-  const url   = (b.top_bar_button_url   || '').trim();
-  if (!phone && !(label && url)) return root;
+  const url   = safeHref(b.top_bar_button_url || '', { allowTel: true, allowMailto: true });
+  const tel   = safeTelHref(phone);
+  if (!tel && !(label && url)) return root;
 
   root.className = 'w-full text-[13px] sm:text-sm';
   root.style.background = 'var(--color-primary)';
-  root.style.color = '#fff';
+  root.style.color = 'var(--color-primary-fg, #fff)';
 
-  const phoneFrag = phone
-    ? `<a href="tel:${escapeHtml(phone)}"
+  const phoneFrag = tel
+    ? `<a href="${escapeHtml(tel)}"
             class="inline-flex items-center gap-1.5 font-semibold hover:underline">
          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
               stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -31,7 +29,7 @@ export function TopBar() {
     : '<span></span>';
 
   const btnFrag = (label && url)
-    ? `<a href="${escapeHtml(url)}" target="_blank" rel="noopener"
+    ? `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer"
             class="font-semibold uppercase tracking-wide hover:underline">
          ${escapeHtml(label)}
        </a>`

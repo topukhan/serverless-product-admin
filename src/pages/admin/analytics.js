@@ -27,6 +27,7 @@ export async function AdminAnalyticsPage() {
 
   let days = 14;
   let activeTab = 'overview';
+  let renderGen = 0;
 
   root.innerHTML = `
     <header class="mb-6 flex items-start justify-between gap-3 flex-wrap">
@@ -98,18 +99,21 @@ export async function AdminAnalyticsPage() {
   });
 
   async function render() {
+    const gen = ++renderGen;
     body.innerHTML = `<div class="card p-6 muted">Loading…</div>`;
     try {
-      if (activeTab === 'overview')      await renderOverview();
-      else if (activeTab === 'funnel')   await renderFunnel();
-      else if (activeTab === 'friction') await renderFriction();
+      if (activeTab === 'overview')      await renderOverview(gen);
+      else if (activeTab === 'funnel')   await renderFunnel(gen);
+      else if (activeTab === 'friction') await renderFriction(gen);
     } catch (err) {
+      if (gen !== renderGen) return;
       body.innerHTML = `<div class="card p-6" style="color:#b91c1c">${escapeHtml(err.message || 'Failed to load.')}</div>`;
     }
   }
 
-  async function renderOverview() {
+  async function renderOverview(gen) {
     const { data, error } = await supabase.rpc('analytics_overview', { p_days: days });
+    if (gen !== renderGen) return;
     if (error) throw error;
     const d = data || {};
     body.innerHTML = `
@@ -132,8 +136,9 @@ export async function AdminAnalyticsPage() {
     `;
   }
 
-  async function renderFunnel() {
+  async function renderFunnel(gen) {
     const { data, error } = await supabase.rpc('analytics_funnel', { p_days: days });
+    if (gen !== renderGen) return;
     if (error) throw error;
     const d = data || {};
     const steps = [
@@ -169,8 +174,9 @@ export async function AdminAnalyticsPage() {
     `;
   }
 
-  async function renderFriction() {
+  async function renderFriction(gen) {
     const { data, error } = await supabase.rpc('analytics_friction', { p_days: days, p_limit: 10 });
+    if (gen !== renderGen) return;
     if (error) throw error;
     const d = data || {};
     const abandon = d.cart_abandon ?? 0;

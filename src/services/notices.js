@@ -5,15 +5,36 @@ export const TONES      = ['primary', 'info', 'warning', 'success', 'neutral'];
 export const PLACEMENTS = ['top_global', 'home_below_nav', 'home_modal', 'product_detail'];
 export const CTA_KINDS  = ['none', 'product', 'category', 'url'];
 
-// Public — notices for a given placement, already filtered by active +
-// time window server-side. Returns [] gracefully on error.
-export async function getActiveNotices(placement) {
-  const { data, error } = await supabase.rpc('get_active_notices', { p_placement: placement });
-  if (error) return [];
-  return Array.isArray(data) ? data : [];
+const CACHE_TTL_MS = 60_000;
+const cache = new Map();     // placement -> { data, ts }
+const inFlight = new Map();  // placement -> Promise
+
+export function invalidateNoticesCache() {
+  cache.clear();
+  inFlight.clear();
 }
 
-// Admin CRUD — direct table access via RLS.
+// Public — deduplicated + 60s cached so Layout + AnnouncementBar never fire duplicate RPCs.
+export async function getActiveNotices(placement) {
+  const hit = cache.get(placement);
+  if (hit && Date.now() - hit.ts < CACHE_TTL_MS) return hit.data;
+
+  if (inFlight.has(placement)) return inFlight.get(placement);
+
+  const p = supabase
+    .rpc('get_active_notices', { p_placement: placement })
+    .then(({ data, error }) => {
+      const rows = !error && Array.isArray(data) ? data : [];
+      if (!error) cache.set(placement, { data: rows, ts: Date.now() });
+      return rows;
+    })
+    .catch(() => [])
+    .finally(() => { inFlight.delete(placement); });
+
+  inFlight.set(placement, p);
+  return p;
+}
+
 export async function listNotices() {
   const { data, error } = await supabase
     .from('notices')
@@ -30,6 +51,7 @@ export async function createNotice(payload) {
     .select()
     .single();
   if (error) throw error;
+  invalidateNoticesCache();
   return data;
 }
 
@@ -41,6 +63,7 @@ export async function updateNotice(id, payload) {
     .select()
     .single();
   if (error) throw error;
+  invalidateNoticesCache();
   return data;
 }
 
@@ -50,11 +73,13 @@ export async function setNoticeActive(id, active) {
     .update({ active, updated_at: new Date().toISOString() })
     .eq('id', id);
   if (error) throw error;
+  invalidateNoticesCache();
 }
 
 export async function deleteNotice(id) {
   const { error } = await supabase.from('notices').delete().eq('id', id);
   if (error) throw error;
+  invalidateNoticesCache();
 }
 
 function normalize(p) {

@@ -7,20 +7,22 @@ import { confirmDialog } from '../components/dialog.js';
 import { escapeHtml } from '../lib/dom.js';
 import { wirePasswordToggle, eyeIcon } from '../lib/password-toggle.js';
 import { AccountSubnav } from './_account-nav.js';
+import { navigate } from '../services/router.js';
+import { userFriendlyError } from '../lib/error-service.js';
 
 export async function AccountPage() {
   const root = document.createElement('section');
   root.className = 'container-x py-8 max-w-3xl';
 
-  if (!isCustomerLoggedIn()) { location.hash = '#/login'; return root; }
+  if (!isCustomerLoggedIn()) { navigate('/login', { replace: true }); return root; }
 
   let profile = null;
   try { profile = await fetchCustomerProfile(); }
   catch (err) {
-    root.innerHTML = `<div class="card p-6">Failed to load profile: ${escapeHtml(err.message)}</div>`;
+    root.innerHTML = `<div class="card p-6">${escapeHtml(userFriendlyError(err, { context: 'account' }))}</div>`;
     return root;
   }
-  if (!profile) { location.hash = '#/login'; return root; }
+  if (!profile) { navigate('/login', { replace: true }); return root; }
 
   root.innerHTML = `
     <header class="mb-4 flex items-start justify-between gap-3 flex-wrap">
@@ -171,7 +173,7 @@ export async function AccountPage() {
     if (!ok) return;
     await logoutCustomer();
     showToast('Signed out');
-    location.hash = '#/login';
+    navigate('/login', { replace: true });
   });
 
   return root;

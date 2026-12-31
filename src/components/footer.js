@@ -1,23 +1,24 @@
 import { getBranding } from '../services/branding.js';
 import { getSiteContent } from '../services/site-content.js';
+import { t } from '../services/i18n.js';
 import { escapeHtml } from '../lib/dom.js';
+import { safeHref, safeImageSrc } from '../lib/safe-url.js';
 
 export function Footer() {
   const b = getBranding();
+  const logoSrc = safeImageSrc(b.logo_url);
   const el = document.createElement('footer');
   el.className = 'mt-24';
   el.style.borderTop = '1px solid var(--color-border)';
   el.style.background = 'var(--color-surface)';
 
-  // Render an immediate skeleton of the static parts (brand + shop links)
-  // so the footer doesn't pop in. Dynamic parts hydrate from site_content.
   el.innerHTML = `
     <div class="container-x py-12 sm:py-14">
       <div class="grid gap-10 lg:grid-cols-[1.4fr_1fr_1fr_1fr] text-sm">
         <div>
-          <a href="#/" class="flex items-center gap-2.5">
-            ${b.logo_url
-              ? `<img src="${b.logo_url}" alt="" class="h-8 w-auto" />`
+          <a href="/" class="flex items-center gap-2.5">
+            ${logoSrc
+              ? `<img src="${escapeHtml(logoSrc)}" alt="" class="h-8 w-auto" />`
               : `<span class="inline-block w-8 h-8 rounded-md" style="background: var(--color-primary)"></span>`}
             <span class="font-semibold tracking-tight text-base">${escapeHtml(b.site_name)}</span>
           </a>
@@ -25,18 +26,18 @@ export function Footer() {
           <ul data-social class="mt-5 flex flex-wrap gap-2"></ul>
         </div>
         <div>
-          <div class="text-xs font-semibold uppercase tracking-wider muted">Shop</div>
+          <div class="text-xs font-semibold uppercase tracking-wider muted">${escapeHtml(t('shop'))}</div>
           <ul class="mt-4 space-y-2.5">
-            ${footerLink('#/products', 'All products')}
-            ${footerLink('#/cart',     'Cart')}
-            ${footerLink('#/track-order', 'Track an order')}
+            ${footerLink('/products',    t('allProducts'))}
+            ${footerLink('/cart',        t('cart'))}
+            ${footerLink('/track-order', t('trackOrder'))}
           </ul>
         </div>
         <div>
           <div class="text-xs font-semibold uppercase tracking-wider muted">Company</div>
           <ul class="mt-4 space-y-2.5">
-            ${footerLink('#/about',   'About')}
-            ${footerLink('#/contact', 'Contact')}
+            ${footerLink('/about',   t('about'))}
+            ${footerLink('/contact', t('contact'))}
           </ul>
         </div>
         <div>
@@ -48,69 +49,68 @@ export function Footer() {
       <div class="mt-10 pt-6 flex flex-wrap items-center justify-between gap-3"
            style="border-top:1px solid var(--color-border)">
         <p data-copyright class="text-xs muted">© ${new Date().getFullYear()} ${escapeHtml(b.site_name)}</p>
-        <a href="#/admin" class="text-xs muted hover:underline">Admin</a>
+        <a href="/admin" class="text-xs muted hover:underline">Admin</a>
       </div>
     </div>
   `;
 
-  // Hydrate dynamic parts asynchronously. Falls back to sensible defaults
-  // if site_content hasn't been filled in yet.
   hydrate(el, b);
-
   return el;
 }
 
 async function hydrate(el, brand) {
   let c = {};
-  try { c = await getSiteContent(); } catch { /* defaults */ }
+  try { c = await getSiteContent(); } catch {}
 
   const taglineEl = el.querySelector('[data-tagline]');
-  taglineEl.textContent = c.footer_tagline
-    || `Curated goods from ${brand.site_name}.`;
+  if (taglineEl) taglineEl.textContent = c.footer_tagline || `Curated goods from ${brand.site_name}.`;
 
   const cpEl = el.querySelector('[data-copyright]');
-  if (c.footer_copyright) cpEl.textContent = c.footer_copyright;
+  if (cpEl && c.footer_copyright) cpEl.textContent = c.footer_copyright;
 
   const socialEl = el.querySelector('[data-social]');
-  const social = Array.isArray(c.social_links) ? c.social_links : [];
-  if (social.length) {
-    socialEl.innerHTML = social
-      .filter((s) => s.url)
-      .map(socialButton)
-      .join('');
-  } else {
-    socialEl.remove();
+  const social = (Array.isArray(c.social_links) ? c.social_links : [])
+    .map((s) => ({ ...s, safeUrl: safeHref(s?.url || '', { allowHash: false, allowRelative: false }) }))
+    .filter((s) => s.safeUrl);
+  if (socialEl) {
+    if (social.length) socialEl.innerHTML = social.map(socialButton).join('');
+    else socialEl.remove();
   }
 
   const quickEl = el.querySelector('[data-quick-links]');
-  const quick = Array.isArray(c.footer_links) ? c.footer_links : [];
-  if (quick.length) {
-    quickEl.innerHTML = quick
-      .filter((l) => l.label && l.href)
-      .map((l) => footerLink(escapeHtml(l.href), escapeHtml(l.label)))
-      .join('');
-  } else {
-    // Hide the column entirely if no quick links — keeps layout balanced.
-    quickEl.closest('div').classList.add('hidden', 'lg:block');
-    quickEl.closest('div').innerHTML = '';
+  const quick = (Array.isArray(c.footer_links) ? c.footer_links : [])
+    .map((l) => ({ label: l?.label, safeHref: safeHref(l?.href || '') }))
+    .filter((l) => l.label && l.safeHref);
+  if (quickEl) {
+    if (quick.length) {
+      quickEl.innerHTML = quick.map((l) => footerLink(l.safeHref, l.label)).join('');
+    } else {
+      const col = quickEl.closest('div');
+      if (col) {
+        col.classList.add('hidden', 'lg:block');
+        col.innerHTML = '';
+      }
+    }
   }
 }
 
 function footerLink(href, label) {
+  const isExt = /^https?:\/\//i.test(href);
+  const ext = isExt ? ' target="_blank" rel="noopener noreferrer"' : '';
   return `<li>
-    <a href="${href}"
+    <a href="${escapeHtml(href)}"${ext}
        class="muted hover:text-[color:var(--color-text)] transition text-sm">
-      ${label}
+      ${escapeHtml(label)}
     </a>
   </li>`;
 }
 
 function socialButton(s) {
-  const url = escapeHtml(s.url);
+  const url = escapeHtml(s.safeUrl);
   const label = escapeHtml(s.platform || 'link');
   return `
     <li>
-      <a href="${url}" target="_blank" rel="noopener" aria-label="${label}"
+      <a href="${url}" target="_blank" rel="noopener noreferrer" aria-label="${label}"
          class="inline-flex items-center justify-center w-9 h-9 rounded-full transition"
          style="background:var(--color-bg); color:var(--color-text-muted, var(--color-text)); border:1px solid var(--color-border)">
         ${socialIcon(s.platform)}
@@ -119,8 +119,7 @@ function socialButton(s) {
 }
 
 function socialIcon(platform) {
-  const I = `width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-             stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"`;
+  const I = `width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"`;
   switch ((platform || '').toLowerCase()) {
     case 'facebook':  return `<svg ${I}><path d="M18 2h-3a5 5 0 0 0-5 5v3H7v4h3v8h4v-8h3l1-4h-4V7a1 1 0 0 1 1-1h3z"/></svg>`;
     case 'instagram': return `<svg ${I}><rect x="2" y="2" width="20" height="20" rx="5"/><path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z"/><line x1="17.5" y1="6.5" x2="17.51" y2="6.5"/></svg>`;

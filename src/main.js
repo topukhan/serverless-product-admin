@@ -1,178 +1,219 @@
 import './styles/main.css';
 
+import { isSupabaseConfigured } from './services/supabase.js';
 import { loadBranding } from './services/branding.js';
+import { setDefaultStorefrontLang, onLangChange } from './services/i18n.js';
 import { initWishlist } from './services/wishlist.js';
 import { initAnalytics } from './services/analytics.js';
-import { defineRoute, startRouter, setNotFoundHandler } from './services/router.js';
-import { requireAdmin } from './services/admin-guard.js';
+import { initPixel, trackPixel } from './integrations/pixel.js';
+import {
+  defineRoute,
+  startRouter,
+  setNotFoundHandler,
+  currentRoutePath,
+  renderCurrent,
+} from './services/router.js';
 import { installRouteLoader } from './components/route-loader.js';
 
-import { Layout } from './components/layout.js';
-import { AdminLayout } from './components/admin-layout.js';
+function isAdminPath(path = currentRoutePath()) {
+  return path.startsWith('/admin');
+}
 
-import { HomePage } from './pages/home.js';
-import { ProductsPage } from './pages/products.js';
-import { ProductDetailPage } from './pages/product-detail.js';
-import { CartPage } from './pages/cart.js';
-import { CheckoutPage } from './pages/checkout.js';
-import { OrderViewPage } from './pages/order-view.js';
-import { TrackOrderPage } from './pages/track-order.js';
-import { NotFoundPage } from './pages/not-found.js';
-import { RegisterPage } from './pages/register.js';
-import { LoginPage } from './pages/login.js';
-import { ForgotPasswordPage } from './pages/forgot-password.js';
-import { AccountPage } from './pages/account.js';
-import { AccountOrdersPage } from './pages/account-orders.js';
-import { AccountOrderPage } from './pages/account-order.js';
-import { AccountWishlistPage } from './pages/account-wishlist.js';
-import { AboutPage } from './pages/about.js';
-import { ContactPage } from './pages/contact.js';
+// Lazy helper: loads public Layout + page module on demand.
+async function publicRoute(loader, params) {
+  const [{ Layout }, pageEl] = await Promise.all([
+    import('./components/layout.js'),
+    loader(params),
+  ]);
+  return Layout(pageEl);
+}
 
-import { AdminLoginPage } from './pages/admin/login.js';
-import { AdminDashboard } from './pages/admin/dashboard.js';
-import { AdminProductsList } from './pages/admin/products-list.js';
-import { AdminProductEdit } from './pages/admin/product-edit.js';
-import { AdminProductShow } from './pages/admin/product-show.js';
-import { AdminCategoriesPage } from './pages/admin/categories.js';
-import { AdminReviewsPage } from './pages/admin/reviews.js';
-import { AdminQuestionsPage } from './pages/admin/questions.js';
-import { AdminSiteSettings } from './pages/admin/site-settings.js';
-import { AdminAnalyticsPage } from './pages/admin/analytics.js';
-import { AdminBrandingPage } from './pages/admin/branding.js';
-import { AdminOrdersListPage } from './pages/admin/orders-list.js';
-import { AdminOrderDetailPage } from './pages/admin/order-detail.js';
-import { AdminOrderCreatePage, AdminOrderEditPage } from './pages/admin/order-create.js';
-import { AdminNotificationsPage } from './pages/admin/notifications.js';
-import { AdminBannersPage } from './pages/admin/banners.js';
-import { AdminComingSoon } from './pages/admin/coming-soon.js';
-import { AdminCustomersPage } from './pages/admin/customers.js';
-import { AdminDiscountsPage } from './pages/admin/discounts.js';
-import { AdminNoticesPage } from './pages/admin/notices.js';
-import { AdminAboutPage } from './pages/admin/about.js';
-import { AdminContactPage } from './pages/admin/contact.js';
-import { AdminFooterPage } from './pages/admin/footer.js';
+// Lazy helper: loads admin guard + persistent AdminLayout + admin page ONLY when visiting /admin/*.
+async function adminRoute(loader, active, params) {
+  const [{ requireAdmin }, { AdminLayout }] = await Promise.all([
+    import('./services/admin-guard.js'),
+    import('./components/admin-layout.js'),
+  ]);
+  return requireAdmin(async () => AdminLayout(await loader(params), { active }));
+}
 
 async function boot() {
-  await loadBranding();
+  const appEl = document.getElementById('app');
+
+  // Guard against unconfigured local or Vercel environments: show friendly setup guide instead of blank screen.
+  if (!isSupabaseConfigured) {
+    await loadBranding();
+    const { SetupRequiredPage } = await import('./pages/setup-required.js');
+    appEl.replaceChildren(SetupRequiredPage());
+    return;
+  }
+
+  const { brand } = await loadBranding();
+  setDefaultStorefrontLang(brand.storefront_lang || 'en');
   installRouteLoader();
   initWishlist();
-  // Don't track admin sessions — admins are not customers.
-  if (!(location.hash || '').startsWith('#/admin')) initAnalytics();
 
-  /* Public routes */
-  defineRoute('/',                       async ()       => Layout(await HomePage()));
-  defineRoute('/products',               async (params) => Layout(await ProductsPage(params)));
-  defineRoute('/product/:id',            async (params) => Layout(await ProductDetailPage(params)));
-  defineRoute('/cart',                   async ()       => Layout(await CartPage()));
-  defineRoute('/checkout',               async ()       => Layout(await CheckoutPage()));
-  defineRoute('/track-order',            async (params) => Layout(await TrackOrderPage(params)));
-  defineRoute('/order/:orderNumber',     async (params) => Layout(await OrderViewPage(params)));
+  if (!isAdminPath()) {
+    initAnalytics();
+    if (brand.fb_pixel_id) initPixel(brand.fb_pixel_id);
+  }
 
-  /* Customer auth + account */
-  defineRoute('/register',               async ()       => Layout(await RegisterPage()));
-  defineRoute('/login',                  async ()       => Layout(await LoginPage()));
-  defineRoute('/forgot-password',        async ()       => Layout(ForgotPasswordPage()));
-  defineRoute('/account',                async ()       => Layout(await AccountPage()));
-  defineRoute('/account/orders',         async (params) => Layout(await AccountOrdersPage(params)));
-  defineRoute('/account/orders/:orderNumber',
-              async (params) => Layout(await AccountOrderPage(params)));
-  defineRoute('/account/wishlist',       async ()       => Layout(await AccountWishlistPage()));
+  // Track SPA page views for Facebook Pixel on public routes (skip initial boot which initPixel already tracked).
+  let firstRoute = true;
+  window.addEventListener('route:end', (e) => {
+    if (firstRoute) { firstRoute = false; return; }
+    const p = e.detail?.path || '/';
+    if (!p.startsWith('/admin')) trackPixel('PageView');
+  });
 
-  /* Static pages */
-  defineRoute('/about',   async () => Layout(await AboutPage()));
-  defineRoute('/contact', async () => Layout(await ContactPage()));
+  // Re-render current storefront page when visitor toggles বাং / EN.
+  onLangChange(() => {
+    if (!isAdminPath()) renderCurrent();
+  });
 
-  /* Admin routes */
-  defineRoute('/admin/login',       async () => AdminLoginPage());
+  /* ---------- Public Storefront Routes (Lazy Code-Split) ---------- */
 
-  defineRoute('/admin', async () =>
-    requireAdmin(async () => AdminLayout(await AdminDashboard(), { active: 'dashboard' }))
+  defineRoute('/', (params) =>
+    publicRoute(() => import('./pages/home.js').then((m) => m.HomePage(params)), params)
   );
-
-  // Order matters: define '/new' before ':id' so the literal wins.
-  defineRoute('/admin/products',     async () =>
-    requireAdmin(async () => AdminLayout(await AdminProductsList(), { active: 'products' }))
+  defineRoute('/products', (params) =>
+    publicRoute((p) => import('./pages/products.js').then((m) => m.ProductsPage(p)), params)
   );
-  defineRoute('/admin/products/new', async () =>
-    requireAdmin(async () => AdminLayout(await AdminProductEdit(), { active: 'products' }))
+  defineRoute('/product/:id', (params) =>
+    publicRoute((p) => import('./pages/product-detail.js').then((m) => m.ProductDetailPage(p)), params)
   );
-  defineRoute('/admin/products/:id/view', async (params) =>
-    requireAdmin(async () => AdminLayout(await AdminProductShow(params), { active: 'products' }))
+  defineRoute('/cart', (params) =>
+    publicRoute(() => import('./pages/cart.js').then((m) => m.CartPage()), params)
   );
-  defineRoute('/admin/products/:id', async (params) =>
-    requireAdmin(async () => AdminLayout(await AdminProductEdit(params), { active: 'products' }))
+  defineRoute('/checkout', (params) =>
+    publicRoute(() => import('./pages/checkout.js').then((m) => m.CheckoutPage()), params)
+  );
+  defineRoute('/track-order', (params) =>
+    publicRoute((p) => import('./pages/track-order.js').then((m) => m.TrackOrderPage(p)), params)
+  );
+  defineRoute('/order/:orderNumber', (params) =>
+    publicRoute((p) => import('./pages/order-view.js').then((m) => m.OrderViewPage(p)), params)
   );
 
-  defineRoute('/admin/site-settings', async () =>
-    requireAdmin(async () => AdminLayout(await AdminSiteSettings(), { active: 'site-settings' }))
+  /* Optional Customer Auth & Account Routes */
+  defineRoute('/register', (params) =>
+    publicRoute(() => import('./pages/register.js').then((m) => m.RegisterPage()), params)
+  );
+  defineRoute('/login', (params) =>
+    publicRoute((p) => import('./pages/login.js').then((m) => m.LoginPage(p)), params)
+  );
+  defineRoute('/forgot-password', (params) =>
+    publicRoute(() => import('./pages/forgot-password.js').then((m) => m.ForgotPasswordPage()), params)
+  );
+  defineRoute('/account', (params) =>
+    publicRoute(() => import('./pages/account.js').then((m) => m.AccountPage()), params)
+  );
+  defineRoute('/account/orders', (params) =>
+    publicRoute((p) => import('./pages/account-orders.js').then((m) => m.AccountOrdersPage(p)), params)
+  );
+  defineRoute('/account/orders/:orderNumber', (params) =>
+    publicRoute((p) => import('./pages/account-order.js').then((m) => m.AccountOrderPage(p)), params)
+  );
+  defineRoute('/account/wishlist', (params) =>
+    publicRoute(() => import('./pages/account-wishlist.js').then((m) => m.AccountWishlistPage()), params)
   );
 
-  defineRoute('/admin/analytics', async () =>
-    requireAdmin(async () => AdminLayout(await AdminAnalyticsPage(), { active: 'analytics' }))
+  /* Static Pages */
+  defineRoute('/about', (params) =>
+    publicRoute(() => import('./pages/about.js').then((m) => m.AboutPage()), params)
+  );
+  defineRoute('/contact', (params) =>
+    publicRoute(() => import('./pages/contact.js').then((m) => m.ContactPage()), params)
   );
 
-  defineRoute('/admin/categories', async () =>
-    requireAdmin(async () => AdminLayout(await AdminCategoriesPage(), { active: 'categories' }))
+  /* ---------- Admin Routes (Lazy Code-Split) ---------- */
+
+  defineRoute('/admin/login', () =>
+    import('./pages/admin/login.js').then((m) => m.AdminLoginPage())
   );
-  defineRoute('/admin/reviews', async () =>
-    requireAdmin(async () => AdminLayout(await AdminReviewsPage(), { active: 'reviews' }))
-  );
-  defineRoute('/admin/questions', async () =>
-    requireAdmin(async () => AdminLayout(await AdminQuestionsPage(), { active: 'questions' }))
-  );
-  defineRoute('/admin/branding', async () =>
-    requireAdmin(async () => AdminLayout(await AdminBrandingPage(), { active: 'branding' }))
+  defineRoute('/admin/setup', () =>
+    import('./pages/admin/setup.js').then((m) => m.AdminSetupPage())
   );
 
-  defineRoute('/admin/orders', async (params) =>
-    requireAdmin(async () => AdminLayout(await AdminOrdersListPage(params), { active: 'orders' }))
-  );
-  defineRoute('/admin/orders/new', async () =>
-    requireAdmin(async () => AdminLayout(await AdminOrderCreatePage(), { active: 'orders' }))
-  );
-  defineRoute('/admin/orders/:id/edit', async (params) =>
-    requireAdmin(async () => AdminLayout(await AdminOrderEditPage(params), { active: 'orders' }))
-  );
-  defineRoute('/admin/orders/:id', async (params) =>
-    requireAdmin(async () => AdminLayout(await AdminOrderDetailPage(params), { active: 'orders' }))
+  defineRoute('/admin', (params) =>
+    adminRoute(() => import('./pages/admin/dashboard.js').then((m) => m.AdminDashboard()), 'dashboard', params)
   );
 
-  defineRoute('/admin/notifications', async () =>
-    requireAdmin(async () => AdminLayout(await AdminNotificationsPage(), { active: 'notifications' }))
+  // Literal routes must be registered before dynamic :id routes.
+  defineRoute('/admin/products', (params) =>
+    adminRoute(() => import('./pages/admin/products-list.js').then((m) => m.AdminProductsList()), 'products', params)
+  );
+  defineRoute('/admin/products/new', (params) =>
+    adminRoute(() => import('./pages/admin/product-edit.js').then((m) => m.AdminProductEdit()), 'products', params)
+  );
+  defineRoute('/admin/products/:id/view', (params) =>
+    adminRoute((p) => import('./pages/admin/product-show.js').then((m) => m.AdminProductShow(p)), 'products', params)
+  );
+  defineRoute('/admin/products/:id', (params) =>
+    adminRoute((p) => import('./pages/admin/product-edit.js').then((m) => m.AdminProductEdit(p)), 'products', params)
   );
 
-  defineRoute('/admin/banners', async () =>
-    requireAdmin(async () => AdminLayout(await AdminBannersPage(), { active: 'banners' }))
+  defineRoute('/admin/orders', (params) =>
+    adminRoute((p) => import('./pages/admin/orders-list.js').then((m) => m.AdminOrdersListPage(p)), 'orders', params)
+  );
+  defineRoute('/admin/orders/new', (params) =>
+    adminRoute(() => import('./pages/admin/order-create.js').then((m) => m.AdminOrderCreatePage()), 'orders', params)
+  );
+  defineRoute('/admin/orders/:id/edit', (params) =>
+    adminRoute((p) => import('./pages/admin/order-create.js').then((m) => m.AdminOrderEditPage(p)), 'orders', params)
+  );
+  defineRoute('/admin/orders/:id', (params) =>
+    adminRoute((p) => import('./pages/admin/order-detail.js').then((m) => m.AdminOrderDetailPage(p)), 'orders', params)
   );
 
-  defineRoute('/admin/customers', async (params) =>
-    requireAdmin(async () => AdminLayout(await AdminCustomersPage(params), { active: 'customers' }))
+  defineRoute('/admin/categories', (params) =>
+    adminRoute(() => import('./pages/admin/categories.js').then((m) => m.AdminCategoriesPage()), 'categories', params)
+  );
+  defineRoute('/admin/reviews', (params) =>
+    adminRoute(() => import('./pages/admin/reviews.js').then((m) => m.AdminReviewsPage()), 'reviews', params)
+  );
+  defineRoute('/admin/questions', (params) =>
+    adminRoute(() => import('./pages/admin/questions.js').then((m) => m.AdminQuestionsPage()), 'questions', params)
+  );
+  defineRoute('/admin/customers', (params) =>
+    adminRoute((p) => import('./pages/admin/customers.js').then((m) => m.AdminCustomersPage(p)), 'customers', params)
+  );
+  defineRoute('/admin/banners', (params) =>
+    adminRoute(() => import('./pages/admin/banners.js').then((m) => m.AdminBannersPage()), 'banners', params)
+  );
+  defineRoute('/admin/discounts', (params) =>
+    adminRoute(() => import('./pages/admin/discounts.js').then((m) => m.AdminDiscountsPage()), 'discounts', params)
+  );
+  defineRoute('/admin/notices', (params) =>
+    adminRoute(() => import('./pages/admin/notices.js').then((m) => m.AdminNoticesPage()), 'notices', params)
+  );
+  defineRoute('/admin/about', (params) =>
+    adminRoute(() => import('./pages/admin/about.js').then((m) => m.AdminAboutPage()), 'about', params)
+  );
+  defineRoute('/admin/contact', (params) =>
+    adminRoute(() => import('./pages/admin/contact.js').then((m) => m.AdminContactPage()), 'contact', params)
+  );
+  defineRoute('/admin/footer', (params) =>
+    adminRoute(() => import('./pages/admin/footer.js').then((m) => m.AdminFooterPage()), 'footer', params)
+  );
+  defineRoute('/admin/analytics', (params) =>
+    adminRoute(() => import('./pages/admin/analytics.js').then((m) => m.AdminAnalyticsPage()), 'analytics', params)
+  );
+  defineRoute('/admin/branding', (params) =>
+    adminRoute(() => import('./pages/admin/branding.js').then((m) => m.AdminBrandingPage()), 'branding', params)
+  );
+  defineRoute('/admin/notifications', (params) =>
+    adminRoute(() => import('./pages/admin/notifications.js').then((m) => m.AdminNotificationsPage()), 'notifications', params)
+  );
+  defineRoute('/admin/site-settings', (params) =>
+    adminRoute(() => import('./pages/admin/site-settings.js').then((m) => m.AdminSiteSettings()), 'site-settings', params)
   );
 
-  defineRoute('/admin/discounts', async () =>
-    requireAdmin(async () => AdminLayout(await AdminDiscountsPage(), { active: 'discounts' }))
+  setNotFoundHandler((path) =>
+    publicRoute(() => import('./pages/not-found.js').then((m) => m.NotFoundPage(path)))
   );
 
-  defineRoute('/admin/notices', async () =>
-    requireAdmin(async () => AdminLayout(await AdminNoticesPage(), { active: 'notices' }))
-  );
-
-  defineRoute('/admin/about', async () =>
-    requireAdmin(async () => AdminLayout(await AdminAboutPage(), { active: 'about' }))
-  );
-  defineRoute('/admin/contact', async () =>
-    requireAdmin(async () => AdminLayout(await AdminContactPage(), { active: 'contact' }))
-  );
-  defineRoute('/admin/footer', async () =>
-    requireAdmin(async () => AdminLayout(await AdminFooterPage(), { active: 'footer' }))
-  );
-
-  // Friendly 404 wrapped in the public Layout so it gets the header + footer.
-  // Admin paths starting with /admin/ also flow through here if no admin route
-  // matched — that's fine, the public layout still renders.
-  setNotFoundHandler(async (path) => Layout(NotFoundPage(path)));
-
-  startRouter(document.getElementById('app'));
+  startRouter(appEl);
 }
 
 boot();

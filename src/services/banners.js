@@ -1,9 +1,18 @@
 import { supabase } from './supabase.js';
-import { toWebp } from '../lib/image.js';
+import { uploadBucketImage, deleteBucketImageByUrl } from './storage.js';
 
 const BANNERS_BUCKET = 'banners';
+const BANNER_TTL_MS = 60_000;
+let bannerCache = null;
+
+export function invalidateBannerCache() {
+  bannerCache = null;
+}
 
 export async function getBannerSlides() {
+  if (bannerCache && Date.now() - bannerCache.ts < BANNER_TTL_MS) {
+    return bannerCache.data;
+  }
   const { data, error } = await supabase
     .from('banner_slides')
     .select('*')
@@ -11,7 +20,9 @@ export async function getBannerSlides() {
     .order('sort_order')
     .order('created_at');
   if (error) throw error;
-  return data || [];
+  const rows = data || [];
+  bannerCache = { data: rows, ts: Date.now() };
+  return rows;
 }
 
 export async function getAllBannerSlides() {
@@ -45,29 +56,26 @@ export async function saveBannerSlide(slide) {
     const { error } = await supabase.from('banner_slides').insert(fields);
     if (error) throw error;
   }
+  invalidateBannerCache();
 }
 
-export async function deleteBannerSlide(id) {
+export async function deleteBannerSlide(id, imageUrl = null) {
+  if (imageUrl) await deleteBucketImageByUrl(BANNERS_BUCKET, imageUrl);
   const { error } = await supabase.from('banner_slides').delete().eq('id', id);
   if (error) throw error;
+  invalidateBannerCache();
 }
 
 export async function toggleBannerSlide(id, enabled) {
   const { error } = await supabase.from('banner_slides').update({ enabled }).eq('id', id);
   if (error) throw error;
+  invalidateBannerCache();
 }
 
-export async function uploadBannerImage(file) {
-  const slim = await toWebp(file, { maxDim: 2400 });
-  const ext = (slim.name.split('.').pop() || 'jpg').toLowerCase();
-  const safeExt = /^[a-z0-9]+$/.test(ext) ? ext : 'jpg';
-  const path = `${crypto.randomUUID()}.${safeExt}`;
+export function uploadBannerImage(file) {
+  return uploadBucketImage(BANNERS_BUCKET, file, { maxDim: 2400 });
+}
 
-  const { error } = await supabase.storage
-    .from(BANNERS_BUCKET)
-    .upload(path, slim, { contentType: slim.type, upsert: false });
-  if (error) throw error;
-
-  const { data } = supabase.storage.from(BANNERS_BUCKET).getPublicUrl(path);
-  return { url: data.publicUrl, path };
+export function deleteBannerImageByUrl(url) {
+  return deleteBucketImageByUrl(BANNERS_BUCKET, url);
 }

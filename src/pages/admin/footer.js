@@ -16,8 +16,8 @@ export async function AdminFooterPage() {
   catch (e) { root.innerHTML = errorBox(e.message); return root; }
 
   const v = (k) => escapeHtml(content[k] ?? '');
-  let socialLinks = Array.isArray(content.social_links) ? [...content.social_links] : [];
-  let footerLinks = Array.isArray(content.footer_links) ? [...content.footer_links] : [];
+  let socialLinks = Array.isArray(content.social_links) ? content.social_links.map((x) => ({ ...x })) : [];
+  let footerLinks = Array.isArray(content.footer_links) ? content.footer_links.map((x) => ({ ...x })) : [];
 
   root.innerHTML = `
     <header class="mb-6">
@@ -72,40 +72,66 @@ export async function AdminFooterPage() {
   const linksEmpty   = root.querySelector('[data-links-empty]');
   const submitBtn    = root.querySelector('[data-submit]');
 
+  // Sync live DOM values back into state arrays before mutating rows so unsaved typing is never lost!
+  function syncSocialFromDom() {
+    const rows = Array.from(socialList.querySelectorAll('[data-social-row]'));
+    if (rows.length > 0) {
+      socialLinks = rows.map((row) => ({
+        platform: row.querySelector('[data-platform]').value,
+        url:      row.querySelector('[data-url]').value,
+      }));
+    }
+  }
+  function syncLinksFromDom() {
+    const rows = Array.from(linksList.querySelectorAll('[data-link-row]'));
+    if (rows.length > 0) {
+      footerLinks = rows.map((row) => ({
+        label: row.querySelector('[data-label]').value,
+        href:  row.querySelector('[data-href]').value,
+      }));
+    }
+  }
+
   function paintSocial() {
-    socialList.replaceChildren(...socialLinks.map((link, i) => socialRow(link, i, () => {
-      socialLinks.splice(i, 1); paintSocial();
+    socialList.replaceChildren(...socialLinks.map((link, i) => socialRow(link, () => {
+      syncSocialFromDom();
+      socialLinks.splice(i, 1);
+      paintSocial();
     })));
     socialEmpty.classList.toggle('hidden', socialLinks.length > 0);
   }
   function paintLinks() {
-    linksList.replaceChildren(...footerLinks.map((link, i) => linkRow(link, i, () => {
-      footerLinks.splice(i, 1); paintLinks();
+    linksList.replaceChildren(...footerLinks.map((link, i) => linkRow(link, () => {
+      syncLinksFromDom();
+      footerLinks.splice(i, 1);
+      paintLinks();
     })));
     linksEmpty.classList.toggle('hidden', footerLinks.length > 0);
   }
-  paintSocial(); paintLinks();
+  paintSocial();
+  paintLinks();
 
   root.querySelector('[data-add-social]').addEventListener('click', () => {
+    syncSocialFromDom();
     socialLinks.push({ platform: 'facebook', url: '' });
     paintSocial();
   });
   root.querySelector('[data-add-link]').addEventListener('click', () => {
+    syncLinksFromDom();
     footerLinks.push({ label: '', href: '' });
     paintLinks();
   });
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
-    // Collect current values from rendered rows.
-    const social = Array.from(socialList.querySelectorAll('[data-social-row]')).map((row) => ({
-      platform: row.querySelector('[data-platform]').value,
-      url:      row.querySelector('[data-url]').value.trim(),
-    })).filter((x) => x.url);
-    const quick  = Array.from(linksList.querySelectorAll('[data-link-row]')).map((row) => ({
-      label: row.querySelector('[data-label]').value.trim(),
-      href:  row.querySelector('[data-href]').value.trim(),
-    })).filter((x) => x.label && x.href);
+    syncSocialFromDom();
+    syncLinksFromDom();
+    const social = socialLinks
+      .map((x) => ({ platform: x.platform, url: x.url.trim() }))
+      .filter((x) => x.url);
+    const quick = footerLinks
+      .map((x) => ({ label: x.label.trim(), href: x.href.trim() }))
+      .filter((x) => x.label && x.href);
 
     submitBtn.disabled = true; submitBtn.textContent = 'Saving…';
     try {
@@ -115,7 +141,10 @@ export async function AdminFooterPage() {
         social_links:     social,
         footer_links:     quick,
       });
-      socialLinks = social; footerLinks = quick;
+      socialLinks = social;
+      footerLinks = quick;
+      paintSocial();
+      paintLinks();
       showToast('Footer saved', { variant: 'success' });
     } catch (err) {
       showToast(err.message || 'Save failed', { variant: 'error' });
@@ -127,7 +156,7 @@ export async function AdminFooterPage() {
   return root;
 }
 
-function socialRow(link, index, onRemove) {
+function socialRow(link, onRemove) {
   const row = document.createElement('div');
   row.dataset.socialRow = '';
   row.className = 'grid grid-cols-[140px_1fr_auto] gap-2';
@@ -143,13 +172,13 @@ function socialRow(link, index, onRemove) {
   return row;
 }
 
-function linkRow(link, index, onRemove) {
+function linkRow(link, onRemove) {
   const row = document.createElement('div');
   row.dataset.linkRow = '';
   row.className = 'grid grid-cols-[1fr_2fr_auto] gap-2';
   row.innerHTML = `
     <input data-label class="input" placeholder="Label" value="${escapeHtml(link.label || '')}" />
-    <input data-href  class="input" placeholder="https://… or #/products" value="${escapeHtml(link.href || '')}" />
+    <input data-href  class="input" placeholder="https://… or /products" value="${escapeHtml(link.href || '')}" />
     <button type="button" class="btn btn-ghost" aria-label="Remove">✕</button>
   `;
   row.querySelector('button').addEventListener('click', onRemove);

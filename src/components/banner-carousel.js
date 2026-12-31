@@ -1,4 +1,5 @@
 import { escapeHtml } from '../lib/dom.js';
+import { safeHref, safeImageSrc } from '../lib/safe-url.js';
 
 const AUTOPLAY_MS = 5500;
 
@@ -7,10 +8,7 @@ export function BannerCarousel(slides) {
 
   let current = 0;
   let timer = null;
-  let progressTimer = null;
 
-  // Outer wrapper provides container padding and breathing room from the
-  // viewport edges. The actual carousel sits inside as a rounded card.
   const wrap = document.createElement('section');
   wrap.className = 'container-x pt-4 sm:pt-6';
 
@@ -18,9 +16,6 @@ export function BannerCarousel(slides) {
   el.className = 'relative overflow-hidden rounded-2xl w-full';
   el.style.background = 'var(--color-surface)';
   el.style.boxShadow = '0 1px 2px rgb(0 0 0 / 0.04), 0 8px 24px rgb(0 0 0 / 0.06)';
-  // Mobile: compact 280px. Desktop: scales up to a cinematic max.
-  // clamp() avoids the aspect-ratio + min-height conflict that made the
-  // box grow wider than its container on narrow viewports.
   el.style.height = 'clamp(280px, 38vw, 540px)';
   wrap.appendChild(el);
 
@@ -30,24 +25,16 @@ export function BannerCarousel(slides) {
   slides.forEach((slide) => track.appendChild(buildSlide(slide)));
   el.appendChild(track);
 
-  // Progress-bar indicators — thin pills that fill on the active slide.
   const indicators = document.createElement('div');
   indicators.className = 'absolute bottom-4 sm:bottom-5 left-1/2 -translate-x-1/2 flex gap-1.5 z-10';
   slides.forEach((_, i) => {
     const dot = document.createElement('button');
     dot.setAttribute('aria-label', `Go to slide ${i + 1}`);
     dot.className = 'group relative overflow-hidden rounded-full transition-all duration-300';
-    dot.style.cssText = `
-      width: 28px; height: 4px;
-      background: rgb(255 255 255 / 0.35);
-      border: none; cursor: pointer; padding: 0;
-    `;
+    dot.style.cssText = 'width: 28px; height: 4px; background: rgb(255 255 255 / 0.35); border: none; cursor: pointer; padding: 0;';
     const fill = document.createElement('span');
     fill.className = 'block absolute inset-y-0 left-0';
-    fill.style.cssText = `
-      width: 0%; background: #fff;
-      transition: width 0ms linear;
-    `;
+    fill.style.cssText = 'width: 0%; background: #fff; transition: width 0ms linear;';
     dot.appendChild(fill);
     dot.addEventListener('click', () => { resetAuto(); goTo(i); });
     indicators.appendChild(dot);
@@ -67,10 +54,8 @@ export function BannerCarousel(slides) {
       const fill = dot.querySelector('span');
       if (i === current) {
         dot.style.width = '40px';
-        // Reset then animate fill across AUTOPLAY_MS while autoplay runs.
         fill.style.transition = 'width 0ms linear';
         fill.style.width = '0%';
-        // Force reflow so the transition restarts cleanly.
         fill.offsetWidth;
         if (timer) {
           fill.style.transition = `width ${AUTOPLAY_MS}ms linear`;
@@ -95,19 +80,24 @@ export function BannerCarousel(slides) {
 
   function startAuto() {
     if (slides.length < 2) return;
-    timer = setInterval(() => goTo(current + 1), AUTOPLAY_MS);
+    clearInterval(timer);
+    timer = setInterval(() => {
+      if (!wrap.isConnected) { stopAuto(); return; }
+      goTo(current + 1);
+    }, AUTOPLAY_MS);
     paintIndicators();
   }
+
   function stopAuto() {
-    clearInterval(timer); timer = null;
-    clearInterval(progressTimer); progressTimer = null;
+    clearInterval(timer);
+    timer = null;
   }
+
   function resetAuto() { stopAuto(); startAuto(); }
 
   el.addEventListener('mouseenter', stopAuto);
   el.addEventListener('mouseleave', startAuto);
 
-  // Swipe support — works on touch devices, respects momentum.
   let touchX = null;
   el.addEventListener('touchstart', (e) => { touchX = e.touches[0].clientX; }, { passive: true });
   el.addEventListener('touchend', (e) => {
@@ -121,13 +111,15 @@ export function BannerCarousel(slides) {
 
   goTo(0);
   startAuto();
+
+  wrap._unmount = stopAuto;
   return wrap;
 }
 
 function resolveHref(slide) {
-  if (slide.cta_type === 'product'  && slide.cta_product_id)  return `#/product/${slide.cta_product_id}`;
-  if (slide.cta_type === 'category' && slide.cta_category_id) return `#/products?cat=${slide.cta_category_id}`;
-  return escapeHtml(slide.cta_url || '#/products');
+  if (slide.cta_type === 'product'  && slide.cta_product_id)  return `/product/${encodeURIComponent(slide.cta_product_id)}`;
+  if (slide.cta_type === 'category' && slide.cta_category_id) return `/products?cat=${encodeURIComponent(slide.cta_category_id)}`;
+  return safeHref(slide.cta_url || '/products') || '/products';
 }
 
 function buildSlide(slide) {
@@ -140,21 +132,18 @@ function buildSlide(slide) {
   const el = document.createElement('div');
   el.className = 'w-full h-full shrink-0 relative flex items-center';
 
-  if (slide.image_url) {
+  const imgSrc = safeImageSrc(slide.image_url);
+  if (imgSrc) {
     const img = document.createElement('img');
-    img.src = slide.image_url;
+    img.src = imgSrc;
     img.alt = '';
     img.loading = 'lazy';
     img.className = 'absolute inset-0 w-full h-full object-cover';
     el.appendChild(img);
 
-    // Two-layer overlay: a directional gradient for legibility on the
-    // text side, plus a subtle bottom vignette for cinematic depth.
     const overlay = document.createElement('div');
     overlay.className = 'absolute inset-0 pointer-events-none';
-    const gradDir = align === 'right' ? 'to left'
-                  : align === 'center' ? 'to top'
-                  : 'to right';
+    const gradDir = align === 'right' ? 'to left' : align === 'center' ? 'to top' : 'to right';
     overlay.style.background = `
       linear-gradient(${gradDir},
         rgb(15 17 13 / 0.78) 0%,
@@ -167,7 +156,6 @@ function buildSlide(slide) {
     `;
     el.appendChild(overlay);
   } else {
-    // Themed gradient fallback when no image is uploaded.
     el.style.background = `
       radial-gradient(120% 80% at 0% 0%, color-mix(in srgb, var(--color-primary) 22%, transparent) 0%, transparent 60%),
       linear-gradient(135deg, var(--color-primary) 0%, var(--color-primary-hover) 100%)
@@ -175,11 +163,7 @@ function buildSlide(slide) {
   }
 
   const inner = document.createElement('div');
-  // Outer wrap already supplies container-x; here we use explicit padding
-  // that scales up on sm+ to leave clear room for the prev/next arrow
-  // buttons (40px arrow + 16px edge inset = ~56px). Without this, long
-  // titles can sit behind the arrows on large screens.
-  inner.className = `relative z-10 px-5 sm:px-16 lg:px-20 py-12 sm:py-16 w-full h-full flex flex-col justify-center`;
+  inner.className = 'relative z-10 px-5 sm:px-16 lg:px-20 py-12 sm:py-16 w-full h-full flex flex-col justify-center';
 
   const block = document.createElement('div');
   block.className = `flex flex-col gap-3 sm:gap-4 max-w-xl ${alignWrap}`;
@@ -188,14 +172,13 @@ function buildSlide(slide) {
   title.className = 'text-3xl sm:text-5xl lg:text-6xl font-bold tracking-tight leading-[1.05]';
   title.style.color = '#fff';
   title.style.textShadow = '0 1px 2px rgb(0 0 0 / 0.25)';
-  title.textContent = slide.title;
+  title.textContent = slide.title || '';
   block.appendChild(title);
 
   if (slide.subtitle) {
     const sub = document.createElement('p');
     sub.className = 'text-sm sm:text-base lg:text-lg leading-relaxed';
-    sub.style.color = 'rgb(255 255 255 / 0.88)';
-    // Cap the subtitle to 3 lines so a long body never crashes the layout.
+    sub.style.color = 'rgb(255 255 255 / 0.9)';
     sub.style.display = '-webkit-box';
     sub.style.webkitLineClamp = '3';
     sub.style.webkitBoxOrient = 'vertical';
@@ -207,28 +190,23 @@ function buildSlide(slide) {
   if (slide.cta_text) {
     const cta = document.createElement('a');
     cta.href = href;
+    if (/^https?:\/\//i.test(href)) {
+      cta.target = '_blank';
+      cta.rel = 'noopener noreferrer';
+    }
     cta.className = 'mt-2 sm:mt-3 inline-flex items-center gap-2 px-5 sm:px-6 py-2.5 sm:py-3 rounded-full text-sm sm:text-[15px] font-semibold transition self-start';
     cta.style.background = '#fff';
-    cta.style.color = 'var(--color-primary)';
-    cta.style.boxShadow = '0 4px 12px rgb(0 0 0 / 0.15)';
+    cta.style.color = '#0f172a';
+    cta.style.boxShadow = '0 4px 12px rgb(0 0 0 / 0.18)';
     if (align === 'center') cta.classList.add('self-center');
     if (align === 'right')  cta.classList.add('self-end');
     cta.innerHTML = `
       <span>${escapeHtml(slide.cta_text)}</span>
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-           stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"
-           class="transition-transform duration-300 group-hover:translate-x-0.5">
+           stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
         <line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/>
       </svg>
     `;
-    cta.addEventListener('mouseenter', () => {
-      cta.style.transform = 'translateY(-1px)';
-      cta.style.boxShadow = '0 8px 20px rgb(0 0 0 / 0.18)';
-    });
-    cta.addEventListener('mouseleave', () => {
-      cta.style.transform = '';
-      cta.style.boxShadow = '0 4px 12px rgb(0 0 0 / 0.15)';
-    });
     block.appendChild(cta);
   }
 
@@ -242,27 +220,17 @@ function arrowBtn(side) {
   btn.className = 'absolute top-1/2 -translate-y-1/2 z-10 hidden sm:flex items-center justify-center rounded-full transition-all duration-200';
   btn.style.cssText = `
     width: 40px; height: 40px;
-    background: rgb(255 255 255 / 0.18);
+    background: rgb(15 23 42 / 0.55);
     backdrop-filter: blur(8px);
     -webkit-backdrop-filter: blur(8px);
     color: #fff;
-    border: 1px solid rgb(255 255 255 / 0.18);
+    border: 1px solid rgb(255 255 255 / 0.28);
     cursor: pointer;
     ${side === 'left' ? 'left: 1rem' : 'right: 1rem'};
   `;
   btn.setAttribute('aria-label', side === 'left' ? 'Previous slide' : 'Next slide');
   btn.innerHTML = side === 'left'
-    ? `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-            stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>`
-    : `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-            stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>`;
-  btn.addEventListener('mouseenter', () => {
-    btn.style.background = 'rgb(255 255 255 / 0.32)';
-    btn.style.transform = 'translateY(-50%) scale(1.06)';
-  });
-  btn.addEventListener('mouseleave', () => {
-    btn.style.background = 'rgb(255 255 255 / 0.18)';
-    btn.style.transform = 'translateY(-50%) scale(1)';
-  });
+    ? `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>`
+    : `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>`;
   return btn;
 }

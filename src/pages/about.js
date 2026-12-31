@@ -1,6 +1,11 @@
 import { getSiteContent } from '../services/site-content.js';
 import { sanitizeHtml } from '../lib/sanitize.js';
-import { escapeHtml } from '../lib/dom.js';
+
+function isBlankRichHtml(html) {
+  if (!html) return true;
+  const stripped = String(html).replace(/<[^>]*>/g, '').replace(/&nbsp;/g, '').trim();
+  return stripped.length === 0;
+}
 
 export async function AboutPage() {
   const root = document.createElement('section');
@@ -10,7 +15,7 @@ export async function AboutPage() {
   try { content = await getSiteContent(); }
   catch { content = {}; }
 
-  if (!content.about_html || !content.about_html.trim()) {
+  if (isBlankRichHtml(content.about_html)) {
     root.innerHTML = `
       <div class="max-w-2xl mx-auto text-center py-20">
         <h1 class="text-3xl sm:text-4xl font-bold tracking-tight">About</h1>
@@ -29,8 +34,6 @@ export async function AboutPage() {
     </article>
   `;
 
-  const proseEl = root.querySelector('[data-prose]');
-  proseEl.innerHTML = sanitizeHtml(content.about_html);
-
+  root.querySelector('[data-prose]').innerHTML = sanitizeHtml(content.about_html);
   return root;
 }

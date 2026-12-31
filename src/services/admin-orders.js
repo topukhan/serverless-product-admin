@@ -1,7 +1,16 @@
 import { supabase } from './supabase.js';
 
+// Strip characters that carry syntactic meaning inside PostgREST `.or()` filter strings.
+export function sanitizePostgrestSearch(input) {
+  return String(input || '')
+    .trim()
+    .replace(/[,()*%\\]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
+}
+
 // List orders with filters. Returns { rows, total }.
-//   filters: { status, source, q (search), from, to, limit, offset }
 export async function listOrders({
   status = null,
   source = null,
@@ -14,7 +23,7 @@ export async function listOrders({
   let query = supabase
     .from('orders')
     .select(
-      'id, order_number, status, source, customer_name, customer_phone, total_amount, tracking_id, placed_at, viewed_at',
+      'id, order_number, status, source, customer_name, customer_phone, customer_address, delivery_zone, subtotal, discount_amount, charge_amount, total_amount, payment_method, payment_status, advance_amount, payment_trx_id, tracking_id, placed_at, viewed_at',
       { count: 'exact' }
     )
     .order('placed_at', { ascending: false })
@@ -22,13 +31,15 @@ export async function listOrders({
 
   if (status) query = query.eq('status', status);
   if (source) query = query.eq('source', source);
-  if (from) query = query.gte('placed_at', from);
-  if (to)   query = query.lte('placed_at', to);
+  if (from)   query = query.gte('placed_at', from);
+  if (to)     query = query.lte('placed_at', to);
   if (q && q.trim()) {
-    const term = q.trim();
-    query = query.or(
-      `order_number.ilike.%${term}%,customer_phone.ilike.%${term}%,customer_name.ilike.%${term}%,tracking_id.ilike.%${term}%`
-    );
+    const term = sanitizePostgrestSearch(q);
+    if (term) {
+      query = query.or(
+        `order_number.ilike.%${term}%,customer_phone.ilike.%${term}%,customer_name.ilike.%${term}%,tracking_id.ilike.%${term}%`
+      );
+    }
   }
 
   const { data, error, count } = await query;
@@ -49,9 +60,6 @@ export async function getAdminOrder(id) {
     supabase.from('order_events').select('*').eq('order_id', id).order('created_at'),
   ]);
 
-  // Hydrate product images so detail / edit views can show thumbnails. Items
-  // store a snapshot of name+price but not image; if the product was deleted
-  // we just skip the lookup.
   const ids = (items || []).map((it) => it.product_id).filter(Boolean);
   let imgMap = new Map();
   if (ids.length > 0) {
@@ -66,11 +74,28 @@ export async function getAdminOrder(id) {
   return { ...order, items: itemsWithImg, events: events || [] };
 }
 
-export async function updateOrderStatus({ orderId, newStatus, trackingId = null, note = null }) {
+export async function updateOrderStatus({
+  orderId,
+  newStatus,
+  trackingId = null,
+  note = null,
+  restock = true,
+}) {
   const { data, error } = await supabase.rpc('update_order_status', {
     p_order_id: orderId,
     p_new_status: newStatus,
     p_tracking_id: trackingId,
+    p_note: note,
+    p_restock: restock,
+  });
+  if (error) throw error;
+  return data;
+}
+
+export async function verifyOrderPayment({ orderId, newStatus, note = null }) {
+  const { data, error } = await supabase.rpc('verify_order_payment', {
+    p_order_id: orderId,
+    p_new_status: newStatus,
     p_note: note,
   });
   if (error) throw error;
@@ -102,7 +127,7 @@ export async function getDashboardStats({ from = null, to = null } = {}) {
     p_to: to,
   });
   if (error) throw error;
-  return data || { by_status: {}, pending_total: 0 };
+  return data || { by_status: {}, pending_total: 0, active_order_count: 0, net_revenue: 0, avg_order_value: 0 };
 }
 
 export async function getPendingOrderCount() {
@@ -126,15 +151,16 @@ export async function updateOrderPending({ orderId, payload }) {
   return data;
 }
 
-// Search products for the admin order picker. When `term` is empty, returns
-// the first `limit` products (default order); otherwise filters by name.
 export async function searchProductsForOrder(term, limit = 10) {
   let q = supabase
     .from('products')
-    .select('id, name, price, stock, image_url')
+    .select('id, name, price, discount_price, stock, reserved_quantity, image_url')
     .order('name')
     .limit(limit);
-  if (term && term.trim()) q = q.ilike('name', `%${term.trim()}%`);
+  if (term && term.trim()) {
+    const clean = sanitizePostgrestSearch(term);
+    if (clean) q = q.ilike('name', `%${clean}%`);
+  }
   const { data, error } = await q;
   if (error) throw error;
   return data || [];
@@ -149,9 +175,6 @@ export async function updateAdminNote({ orderId, note }) {
   return data;
 }
 
-// Mark an order as viewed by the admin. Idempotent (only sets the timestamp
-// if it's still null). Failures are non-fatal — the badge will catch up on
-// the next navigation.
 export async function markOrderViewed(orderId) {
   await supabase
     .from('orders')
@@ -159,4 +182,17 @@ export async function markOrderViewed(orderId) {
     .eq('id', orderId)
     .is('viewed_at', null)
     .then(() => null, () => null);
+}
+
+// Fetch full orders with items for CSV courier export (capped at 200 per export).
+export async function fetchOrdersForExport({ status = 'approved', limit = 200 } = {}) {
+  let query = supabase
+    .from('orders')
+    .select('*, items:order_items(product_name, quantity)')
+    .order('placed_at', { ascending: false })
+    .limit(limit);
+  if (status) query = query.eq('status', status);
+  const { data, error } = await query;
+  if (error) throw error;
+  return data || [];
 }

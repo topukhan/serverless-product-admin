@@ -1,9 +1,7 @@
 import { supabase } from './supabase.js';
-import { toWebp } from '../lib/image.js';
+import { uploadBucketImage, deleteBucketImageByUrl } from './storage.js';
 
 const BRANDING_BUCKET = 'branding';
-
-/* ---------- Settings (site identity + active theme) ---------- */
 
 export async function getSettings() {
   const { data, error } = await supabase
@@ -29,26 +27,14 @@ export async function updateSiteIdentity({ site_name, font_family }) {
   return data;
 }
 
-/* ---------- Branding asset (logo / favicon) ---------- */
-
-// kind: 'logo' | 'favicon'
-// Favicons are kept small (256px max) so the file stays light; logos get the
-// usual 2000px ceiling.
-export async function uploadBrandingAsset(file, kind) {
-  const slim = kind === 'favicon'
-    ? await toWebp(file, { maxDim: 256, quality: 0.9 })
-    : await toWebp(file);
-  const ext = (slim.name.split('.').pop() || 'png').toLowerCase();
-  const safeExt = /^[a-z0-9]+$/.test(ext) ? ext : 'png';
-  const path = `${kind}-${crypto.randomUUID()}.${safeExt}`;
-
-  const { error } = await supabase.storage
-    .from(BRANDING_BUCKET)
-    .upload(path, slim, { contentType: slim.type, upsert: false });
-  if (error) throw error;
-
-  const { data } = supabase.storage.from(BRANDING_BUCKET).getPublicUrl(path);
-  return { url: data.publicUrl, path };
+export function uploadBrandingAsset(file, kind) {
+  return uploadBucketImage(BRANDING_BUCKET, file, {
+    prefix: `${kind}-`,
+    maxDim: kind === 'favicon' ? 256 : 2000,
+    quality: kind === 'favicon' ? 0.9 : 0.85,
+    maxBytes: 2 * 1024 * 1024,
+    allowIco: kind === 'favicon',
+  });
 }
 
 export async function setBrandingAssetUrl(kind, url) {
@@ -63,21 +49,9 @@ export async function setBrandingAssetUrl(kind, url) {
   return data;
 }
 
-export function pathFromBrandingUrl(url) {
-  if (!url) return null;
-  const marker = `/storage/v1/object/public/${BRANDING_BUCKET}/`;
-  const i = url.indexOf(marker);
-  if (i === -1) return null;
-  return url.slice(i + marker.length);
+export function deleteBrandingAssetByUrl(url) {
+  return deleteBucketImageByUrl(BRANDING_BUCKET, url);
 }
-
-export async function deleteBrandingAssetByUrl(url) {
-  const path = pathFromBrandingUrl(url);
-  if (!path) return;
-  await supabase.storage.from(BRANDING_BUCKET).remove([path]).catch(() => {});
-}
-
-/* ---------- Themes ---------- */
 
 export async function listThemes() {
   const { data, error } = await supabase
@@ -85,47 +59,26 @@ export async function listThemes() {
     .select('*')
     .order('created_at', { ascending: true });
   if (error) throw error;
-  return data;
+  return data || [];
 }
 
 export async function createTheme(payload) {
   const { data, error } = await supabase
-    .from('themes')
-    .insert(payload)
-    .select()
-    .single();
+    .from('themes').insert(payload).select().single();
   if (error) throw error;
   return data;
 }
 
 export async function updateTheme(id, payload) {
   const { data, error } = await supabase
-    .from('themes')
-    .update(payload)
-    .eq('id', id)
-    .select()
-    .single();
+    .from('themes').update(payload).eq('id', id).select().single();
   if (error) throw error;
   return data;
 }
 
 export async function deleteTheme(id) {
-  const { error } = await supabase
-    .from('themes')
-    .delete()
-    .eq('id', id);
+  const { error } = await supabase.from('themes').delete().eq('id', id);
   if (error) throw error;
-}
-
-export async function setDarkTheme(themeId) {
-  const { data, error } = await supabase
-    .from('settings')
-    .update({ dark_theme_id: themeId || null })
-    .eq('id', 1)
-    .select()
-    .single();
-  if (error) throw error;
-  return data;
 }
 
 export async function setActiveTheme(themeId) {

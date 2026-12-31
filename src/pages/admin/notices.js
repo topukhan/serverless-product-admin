@@ -15,6 +15,7 @@ import { Toggle } from '../../components/toggle.js';
 import { confirmDialog } from '../../components/dialog.js';
 import { showToast } from '../../components/toast.js';
 import { escapeHtml } from '../../lib/dom.js';
+import { toLocalDatetimeInput, fromLocalDatetimeInput } from '../../lib/datetime.js';
 
 const PLACEMENT_LABELS = {
   top_global:     'Sitewide top strip',
@@ -96,7 +97,7 @@ export async function AdminNoticesPage() {
     } finally {
       btn.disabled = false; btn.textContent = 'Create';
     }
-  }, 'Create');
+  });
 
   function rerender() {
     summaryEl.textContent = notices.length === 0
@@ -139,48 +140,52 @@ export async function AdminNoticesPage() {
     };
     mountToggle();
 
-    wrap.querySelector('[data-edit]').addEventListener('click', () => {
-      const editing = wrap.querySelector('[data-edit-form]');
-      if (editing) { editing.remove(); return; }
-      const form = document.createElement('form');
-      form.dataset.editForm = '';
-      form.className = 'p-4 border-t grid sm:grid-cols-2 gap-3';
-      form.style.borderColor = 'var(--color-border)';
-      hydrateForm(form, notice, products, categories);
-      wireForm(form, async (payload, btn) => {
-        btn.disabled = true; btn.textContent = 'Saving…';
-        try {
-          const updated = await updateNotice(notice.id, payload);
-          Object.assign(notice, updated);
-          form.remove();
-          wrap.querySelector('[data-row-summary]').innerHTML = rowSummaryInner(notice);
-          mountToggle();
-          showToast('Notice updated', { variant: 'success' });
-        } catch (err) {
-          showToast(friendlyError(err), { variant: 'error' });
-        } finally {
-          btn.disabled = false; btn.textContent = 'Save';
-        }
-      }, 'Save');
-      wrap.appendChild(form);
-    });
+    // Event delegation so Edit / Delete buttons remain interactive after inline re-renders!
+    wrap.addEventListener('click', async (e) => {
+      if (e.target.closest('[data-edit]')) {
+        const editing = wrap.querySelector('[data-edit-form]');
+        if (editing) { editing.remove(); return; }
+        const form = document.createElement('form');
+        form.dataset.editForm = '';
+        form.className = 'p-4 border-t grid sm:grid-cols-2 gap-3';
+        form.style.borderColor = 'var(--color-border)';
+        hydrateForm(form, notice, products, categories);
+        wireForm(form, async (payload, btn) => {
+          btn.disabled = true; btn.textContent = 'Saving…';
+          try {
+            const updated = await updateNotice(notice.id, payload);
+            Object.assign(notice, updated);
+            form.remove();
+            wrap.querySelector('[data-row-summary]').innerHTML = rowSummaryInner(notice);
+            mountToggle();
+            showToast('Notice updated', { variant: 'success' });
+          } catch (err) {
+            showToast(friendlyError(err), { variant: 'error' });
+          } finally {
+            btn.disabled = false; btn.textContent = 'Save';
+          }
+        });
+        wrap.appendChild(form);
+        return;
+      }
 
-    wrap.querySelector('[data-delete]').addEventListener('click', async () => {
-      const ok = await confirmDialog({
-        title: 'Delete notice?',
-        message: 'This will permanently remove the notice. This cannot be undone.',
-        confirmText: 'Delete',
-        cancelText: 'Keep',
-        variant: 'danger',
-      });
-      if (!ok) return;
-      try {
-        await deleteNotice(notice.id);
-        notices = notices.filter((n) => n.id !== notice.id);
-        rerender();
-        showToast('Notice deleted', { variant: 'success' });
-      } catch (err) {
-        showToast(err.message || 'Delete failed', { variant: 'error' });
+      if (e.target.closest('[data-delete]')) {
+        const ok = await confirmDialog({
+          title: 'Delete notice?',
+          message: 'This will permanently remove the notice. This cannot be undone.',
+          confirmText: 'Delete',
+          cancelText: 'Keep',
+          variant: 'danger',
+        });
+        if (!ok) return;
+        try {
+          await deleteNotice(notice.id);
+          notices = notices.filter((n) => n.id !== notice.id);
+          rerender();
+          showToast('Notice deleted', { variant: 'success' });
+        } catch (err) {
+          showToast(err.message || 'Delete failed', { variant: 'error' });
+        }
       }
     });
 
@@ -212,7 +217,6 @@ function rowSummaryInner(n) {
 
 function hydrateForm(form, n, products, categories) {
   const v  = (k, fb = '') => escapeHtml(n[k] != null ? String(n[k]) : fb);
-  const dt = (k) => n[k] ? new Date(n[k]).toISOString().slice(0, 16) : '';
   const has = (p) => Array.isArray(n.placements) && n.placements.includes(p);
   const ctaKind = n.cta_kind || 'none';
 
@@ -270,11 +274,11 @@ function hydrateForm(form, n, products, categories) {
     </div>
     <div>
       <label class="label">Starts at <span class="muted">(optional)</span></label>
-      <input data-field="startsAt" type="datetime-local" class="input" value="${dt('starts_at')}" />
+      <input data-field="startsAt" type="datetime-local" class="input" value="${escapeHtml(toLocalDatetimeInput(n.starts_at))}" />
     </div>
     <div>
       <label class="label">Ends at <span class="muted">(optional)</span></label>
-      <input data-field="endsAt" type="datetime-local" class="input" value="${dt('ends_at')}" />
+      <input data-field="endsAt" type="datetime-local" class="input" value="${escapeHtml(toLocalDatetimeInput(n.ends_at))}" />
     </div>
 
     <div class="sm:col-span-2 pt-2 border-t" style="border-color:var(--color-border)">
@@ -294,7 +298,6 @@ function hydrateForm(form, n, products, categories) {
     </div>
   `;
 
-  // Render the right CTA target control based on kind.
   const ctaTargetWrap = form.querySelector('[data-cta-target]');
   const ctaKindEl = form.querySelector('[data-field="ctaKind"]');
   const renderCtaTarget = () => {
@@ -318,7 +321,7 @@ function hydrateForm(form, n, products, categories) {
       ctaTargetWrap.innerHTML = `
         <label class="label">Link URL</label>
         <input data-field="ctaTarget" class="input"
-               placeholder="https://… or #/products"
+               placeholder="https://… or /products"
                value="${v('cta_target')}" />`;
     }
   };
@@ -335,7 +338,7 @@ function ctaKindLabel(k) {
   })[k] || k;
 }
 
-function wireForm(form, onSubmit, label) {
+function wireForm(form, onSubmit) {
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const get = (name) => form.querySelector(`[data-field="${name}"]`)?.value;
@@ -349,8 +352,8 @@ function wireForm(form, onSubmit, label) {
       marquee: !!form.querySelector('[data-field="marquee"]')?.checked,
       placements,
       tone: get('tone'),
-      startsAt: get('startsAt') ? new Date(get('startsAt')).toISOString() : null,
-      endsAt:   get('endsAt')   ? new Date(get('endsAt')).toISOString()   : null,
+      startsAt: fromLocalDatetimeInput(get('startsAt')),
+      endsAt:   fromLocalDatetimeInput(get('endsAt')),
       ctaKind: get('ctaKind') || 'none',
       ctaLabel: get('ctaLabel'),
       ctaTarget: get('ctaTarget'),

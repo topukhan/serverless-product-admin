@@ -14,10 +14,10 @@ export async function AdminAboutPage() {
     <header class="mb-6 flex items-end justify-between flex-wrap gap-3">
       <div>
         <h1 class="text-2xl sm:text-3xl font-bold tracking-tight">About page</h1>
-        <p class="muted text-sm mt-1">Tell visitors who you are. Saved content appears at <code>#/about</code>.</p>
+        <p class="muted text-sm mt-1">Tell visitors who you are. Saved content appears at <code>/about</code>.</p>
       </div>
       <div class="flex items-center gap-2">
-        <a href="#/about" target="_blank" class="btn btn-ghost text-sm">Preview ↗</a>
+        <a href="/about" target="_blank" rel="noopener noreferrer" class="btn btn-ghost text-sm">Preview ↗</a>
         <button data-save type="button" class="btn btn-primary text-sm">Save</button>
       </div>
     </header>
@@ -32,8 +32,6 @@ export async function AdminAboutPage() {
   const metaEl   = root.querySelector('[data-meta]');
   const saveBtn  = root.querySelector('[data-save]');
 
-  // Lazy-load Quill + its theme CSS only when this admin page is opened.
-  // Vite tree-shakes Quill out of the customer bundle entirely.
   await import('quill/dist/quill.snow.css');
   const { default: Quill } = await import('quill');
 
@@ -66,7 +64,8 @@ export async function AdminAboutPage() {
   saveBtn.addEventListener('click', async () => {
     saveBtn.disabled = true; saveBtn.textContent = 'Saving…';
     try {
-      const html = quill.root.innerHTML;
+      const raw = quill.root.innerHTML;
+      const html = /^(<p>(<br ?\/?>)?<\/p>)?$/i.test(raw.trim()) ? '' : raw;
       const updated = await updateSiteContent({ about_html: html });
       content = { ...content, ...updated };
       paintMeta();

@@ -1,9 +1,10 @@
 import { getAdminProducts, deleteProduct, getAllCategories } from '../../services/admin-products.js';
-import { formatPrice } from '../../services/products.js';
+import { availableStock, effectivePrice, formatPrice } from '../../services/products.js';
 import { supabase } from '../../services/supabase.js';
 import { confirmDialog } from '../../components/dialog.js';
 import { showToast } from '../../components/toast.js';
 import { escapeHtml } from '../../lib/dom.js';
+import { safeImageSrc } from '../../lib/safe-url.js';
 
 export async function AdminProductsList() {
   const root = document.createElement('section');
@@ -21,7 +22,6 @@ export async function AdminProductsList() {
   }
   const catName = new Map(categories.map((c) => [c.id, c.name]));
 
-  // We need each product's category ids — fetch the junction once.
   const { data: junctionData } = await supabase
     .from('product_categories').select('*');
   const catsByProduct = new Map();
@@ -38,11 +38,11 @@ export async function AdminProductsList() {
         <h1 class="text-2xl sm:text-3xl font-bold tracking-tight">Products</h1>
         <p class="muted text-sm mt-1" data-count></p>
       </div>
-      <a href="#/admin/products/new" class="btn btn-primary">+ New product</a>
+      <a href="/admin/products/new" class="btn btn-primary">+ New product</a>
     </header>
 
     <div class="mb-5">
-      <input data-search type="search" placeholder="Search by name…" class="input max-w-sm" />
+      <input data-search type="search" placeholder="Search by name or slug…" class="input max-w-sm" />
     </div>
 
     <div data-list class="space-y-3"></div>
@@ -53,8 +53,12 @@ export async function AdminProductsList() {
   const countEl = root.querySelector('[data-count]');
 
   function renderRows() {
-    const filtered = query
-      ? products.filter((p) => p.name.toLowerCase().includes(query.toLowerCase()))
+    const q = query.toLowerCase();
+    const filtered = q
+      ? products.filter((p) =>
+          p.name.toLowerCase().includes(q) ||
+          (p.slug || '').toLowerCase().includes(q)
+        )
       : products;
 
     countEl.textContent = filtered.length === products.length
@@ -80,34 +84,49 @@ export async function AdminProductsList() {
     const cats = (catsByProduct.get(p.id) || []).map((id) => catName.get(id)).filter(Boolean);
     const galleryCount = Array.isArray(p.gallery_urls) ? p.gallery_urls.length : 0;
     const sold = Number(p.sold_count) || 0;
+    const avail = availableStock(p);
+    const reserved = Math.max(0, Number(p.reserved_quantity) || 0);
+    const eff = effectivePrice(p);
+    const hasDiscount = eff < Number(p.price);
+    const thumb = safeImageSrc(p.image_url);
 
     card.innerHTML = `
       <div class="flex items-start gap-3 sm:gap-4">
-        <!-- Thumb -->
-        <a href="#/admin/products/${p.id}/view"
+        <a href="/admin/products/${encodeURIComponent(p.id)}/view"
            class="block w-16 h-16 sm:w-24 sm:h-24 rounded-md overflow-hidden shrink-0"
            style="background: var(--color-bg)" aria-label="View ${escapeHtml(p.name)}">
-          ${p.image_url
-            ? `<img src="${p.image_url}" alt="" class="w-full h-full object-cover" />`
+          ${thumb
+            ? `<img src="${escapeHtml(thumb)}" alt="" class="w-full h-full object-cover" loading="lazy" />`
             : `<div class="w-full h-full flex items-center justify-center muted text-[10px]">No image</div>`}
         </a>
 
-        <!-- Main content -->
         <div class="flex-1 min-w-0">
           <div class="flex items-start justify-between gap-2">
             <div class="flex-1 min-w-0">
-              <h3 class="font-medium text-[14px] sm:text-[15px] leading-snug line-clamp-2 break-words">
-                ${escapeHtml(p.name)}
-              </h3>
-              <div class="font-semibold text-[15px] sm:text-base mt-1" style="color: var(--color-primary)">
-                ${formatPrice(p.price)}
+              <div class="flex items-center gap-2 flex-wrap">
+                <h3 class="font-medium text-[14px] sm:text-[15px] leading-snug line-clamp-2 break-words">
+                  ${escapeHtml(p.name)}
+                </h3>
+                ${p.is_published === false
+                  ? chipPill('Draft', '#f3f4f6', '#4b5563')
+                  : ''}
+                ${p.is_featured
+                  ? chipPill('Featured', 'var(--color-primary-soft)', 'var(--color-primary)')
+                  : ''}
+              </div>
+              <div class="flex items-baseline gap-2 mt-1">
+                <span class="font-semibold text-[15px] sm:text-base" style="color: var(--color-primary)">
+                  ${formatPrice(eff)}
+                </span>
+                ${hasDiscount
+                  ? `<span class="text-xs muted line-through">${formatPrice(p.price)}</span>`
+                  : ''}
               </div>
             </div>
-            <!-- Actions -->
             <div class="flex items-center gap-0.5 shrink-0 -mr-1 -mt-1">
-              <a href="#/admin/products/${p.id}/view" class="btn-icon" title="View"
+              <a href="/admin/products/${encodeURIComponent(p.id)}/view" class="btn-icon" title="View"
                  aria-label="View ${escapeHtml(p.name)}">${iconEye()}</a>
-              <a href="#/admin/products/${p.id}" class="btn-icon" title="Edit"
+              <a href="/admin/products/${encodeURIComponent(p.id)}" class="btn-icon" title="Edit"
                  aria-label="Edit ${escapeHtml(p.name)}">${iconPencil()}</a>
               <button data-delete class="btn-icon" title="Delete"
                       aria-label="Delete ${escapeHtml(p.name)}"
@@ -115,15 +134,13 @@ export async function AdminProductsList() {
             </div>
           </div>
 
-          <!-- Stat chips -->
           <div class="mt-2 flex flex-wrap gap-1.5">
-            ${stockChip(p.stock)}
+            ${stockChip(avail, reserved)}
             ${sold > 0          ? statChip('Sold',     sold)         : ''}
             ${galleryCount > 0  ? statChip('Gallery',  galleryCount) : ''}
             ${statChip('Order', p.display_order ?? 0)}
           </div>
 
-          <!-- Categories -->
           ${cats.length > 0
             ? `<div class="mt-2 flex flex-wrap gap-1.5">
                  ${cats.map((n) => `
@@ -140,7 +157,7 @@ export async function AdminProductsList() {
     card.querySelector('[data-delete]').addEventListener('click', async () => {
       const ok = await confirmDialog({
         title: `Delete "${p.name}"?`,
-        message: 'This permanently removes the product, its reviews and questions, and any images uploaded to Supabase Storage. External image URLs are left alone.',
+        message: 'This permanently removes the product, its reviews and questions, and any images uploaded to storage. External image URLs are left alone.',
         confirmText: 'Delete product',
         variant: 'danger',
       });
@@ -167,15 +184,16 @@ export async function AdminProductsList() {
   return root;
 }
 
-function stockChip(stock) {
-  const n = Number(stock) || 0;
+function stockChip(available, reserved = 0) {
+  const n = Number(available) || 0;
+  const suffix = reserved > 0 ? ` (${reserved} reserved)` : '';
   if (n <= 0) {
-    return chipPill('Sold out', '#fee2e2', '#991b1b');
+    return chipPill(`Sold out${suffix}`, '#fee2e2', '#991b1b');
   }
   if (n < 5) {
-    return chipPill(`Stock: ${n}`, '#fef3c7', '#92400e');
+    return chipPill(`Avail: ${n}${suffix}`, '#fef3c7', '#92400e');
   }
-  return chipPill(`Stock: ${n}`, 'var(--color-bg)', 'var(--color-text)');
+  return chipPill(`Avail: ${n}${suffix}`, 'var(--color-bg)', 'var(--color-text)');
 }
 
 function statChip(label, value) {
@@ -187,7 +205,7 @@ function chipPill(text, bg, color) {
   return `<span class="text-[11px] font-medium px-2 py-0.5 rounded-full"
                  style="background:${bg}; color:${color};
                         border:1px solid color-mix(in srgb, var(--color-text) 8%, transparent)">
-    ${text}
+    ${escapeHtml(text)}
   </span>`;
 }
 
@@ -217,6 +235,6 @@ function iconTrash() {
 function errorBox(msg) {
   return `
     <div class="p-6 rounded-lg" style="background:#fef2f2;color:#991b1b">
-      Failed to load: ${msg}
+      Failed to load: ${escapeHtml(msg || 'Unknown error')}
     </div>`;
 }

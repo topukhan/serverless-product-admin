@@ -21,8 +21,9 @@
                  "Helvetica Neue", Arial, sans-serif;
 
   /* Brand */
-  --color-primary:        #5a6b4a;
-  --color-primary-hover:  #4a5a3c;
+  --color-primary:        #4a5c3a;
+  --color-primary-hover:  #3a492d;
+  --color-primary-fg:     #ffffff;
   --color-secondary:      #a89580;
   --color-accent:         #c8956d;
 
@@ -142,10 +143,21 @@ body {
            disabled:opacity-50 disabled:cursor-not-allowed;
   }
   .btn-primary {
-    color: #fff;
+    color: var(--color-primary-fg, #fff);
     background: var(--color-primary);
   }
   .btn-primary:hover:not(:disabled) { background: var(--color-primary-hover); }
+
+  /* Dark-mode-safe floating wishlist button on product cards */
+  .wishlist-pill {
+    background: color-mix(in srgb, var(--color-surface) 92%, transparent);
+    color: var(--color-text);
+    border: 1px solid var(--color-border);
+    backdrop-filter: blur(4px);
+  }
+  .wishlist-pill:hover {
+    background: var(--color-surface);
+  }
 
   .btn-ghost {
     color: var(--color-text);
@@ -229,13 +241,14 @@ body {
 
 @media print {
   body * { visibility: hidden; }
-  #invoice, #invoice * { visibility: visible; }
-  #invoice {
+  #invoice, #invoice *,
+  #packing-slip, #packing-slip * { visibility: visible; }
+  #invoice, #packing-slip {
     position: absolute; left: 0; top: 0; width: 100%;
     border: none; padding: 0; box-shadow: none;
+    background: #fff; color: #000;
   }
   .print-hide { display: none !important; }
   .print-only-block { display: block !important; }
-  /* Tame heavy backgrounds so the page renders cleanly. */
-  body { background: #fff; }
+  body { background: #fff; color: #000; }
 }

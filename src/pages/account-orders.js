@@ -4,12 +4,14 @@ import { formatPrice } from '../services/products.js';
 import { STATUS_META, ORDER_STATUSES } from '../services/orders.js';
 import { escapeHtml, formatDate } from '../lib/dom.js';
 import { AccountSubnav } from './_account-nav.js';
+import { navigate } from '../services/router.js';
+import { userFriendlyError } from '../lib/error-service.js';
 
 export async function AccountOrdersPage(params) {
   const root = document.createElement('section');
   root.className = 'container-x py-8 max-w-4xl';
 
-  if (!isCustomerLoggedIn()) { location.hash = '#/login'; return root; }
+  if (!isCustomerLoggedIn()) { navigate('/login', { replace: true }); return root; }
 
   const status = (params?.query?.status || '').trim() || null;
 
@@ -35,7 +37,7 @@ export async function AccountOrdersPage(params) {
   let rows = [];
   try { rows = await getMyOrders(status); }
   catch (err) {
-    list.innerHTML = `<div class="card p-5">Failed to load: ${escapeHtml(err.message)}</div>`;
+    list.innerHTML = `<div class="card p-5">${escapeHtml(userFriendlyError(err, { context: 'account-orders' }))}</div>`;
     return root;
   }
 
@@ -44,7 +46,7 @@ export async function AccountOrdersPage(params) {
       <div class="card p-8 text-center">
         <p class="font-medium">No orders yet.</p>
         <p class="muted text-sm mt-1">Once you place an order, it will appear here.</p>
-        <a href="#/products" class="btn btn-primary mt-4">Browse products</a>
+        <a href="/products" class="btn btn-primary mt-4">Browse products</a>
       </div>`;
     return root;
   }
@@ -57,7 +59,7 @@ export async function AccountOrdersPage(params) {
                style="background:#b91c1c;color:#fff">💬 ${unread}</span>`
       : '';
     return `
-      <a href="#/account/orders/${encodeURIComponent(o.order_number)}"
+      <a href="/account/orders/${encodeURIComponent(o.order_number)}"
          class="card p-4 sm:p-5 flex items-center gap-3 hover:shadow-md transition">
         <div class="flex-1 min-w-0">
           <div class="flex items-center gap-2 flex-wrap">
@@ -82,7 +84,7 @@ export async function AccountOrdersPage(params) {
 
 function filterChip(label, value, current) {
   const isActive = (value || null) === (current || null);
-  const href = value ? `#/account/orders?status=${value}` : `#/account/orders`;
+  const href = value ? `/account/orders?status=${value}` : `/account/orders`;
   return `<a href="${href}"
              class="text-xs px-3 py-1.5 rounded-full whitespace-nowrap transition"
              style="background:${isActive ? 'var(--color-primary)' : 'var(--color-surface)'};

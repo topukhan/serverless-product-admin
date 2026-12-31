@@ -7,11 +7,12 @@ import {
 } from '../../services/admin-orders.js';
 import { searchCustomers } from '../../services/admin-customers.js';
 import { validateCode } from '../../services/discounts.js';
-import { formatPrice } from '../../services/products.js';
+import { availableStock, effectivePrice, formatPrice } from '../../services/products.js';
 import { getBranding } from '../../services/branding.js';
 import { showToast } from '../../components/toast.js';
 import { navigate } from '../../services/router.js';
 import { escapeHtml } from '../../lib/dom.js';
+import { safeImageSrc } from '../../lib/safe-url.js';
 
 export function AdminOrderCreatePage() { return OrderFormPage({ mode: 'create' }); }
 export function AdminOrderEditPage(params) { return OrderFormPage({ mode: 'edit', orderId: params.id }); }
@@ -20,8 +21,6 @@ async function OrderFormPage({ mode, orderId = null }) {
   const root = document.createElement('section');
   root.className = 'p-6 sm:p-8 max-w-4xl';
 
-  // Edit mode: hydrate from the existing order. We also fetch image_urls for
-  // the items we already have so the selected list matches the picker style.
   let existing = null;
   let initialItems = [];
   if (mode === 'edit') {
@@ -33,7 +32,7 @@ async function OrderFormPage({ mode, orderId = null }) {
     }
     if (existing.status !== 'pending') {
       root.innerHTML = `
-        <a href="#/admin/orders/${existing.id}" class="text-sm muted hover:underline">← Back to order</a>
+        <a href="/admin/orders/${encodeURIComponent(existing.id)}" class="text-sm muted hover:underline">← Back to order</a>
         <div class="card p-6 mt-3">
           <p class="font-medium">This order can no longer be edited.</p>
           <p class="muted text-sm mt-1">Editing is only allowed while an order is pending.</p>
@@ -44,17 +43,22 @@ async function OrderFormPage({ mode, orderId = null }) {
     let imgMap = new Map();
     if (ids.length > 0) {
       const { data } = await supabase.from('products')
-        .select('id, image_url, stock').in('id', ids);
+        .select('id, image_url, stock, reserved_quantity').in('id', ids);
       imgMap = new Map((data || []).map((p) => [p.id, p]));
     }
-    initialItems = (existing.items || []).map((it) => ({
-      id: it.product_id,
-      name: it.product_name,
-      price: Number(it.product_price),
-      qty: it.quantity,
-      image_url: imgMap.get(it.product_id)?.image_url || null,
-      stock: imgMap.get(it.product_id)?.stock ?? null,
-    }));
+    initialItems = (existing.items || []).map((it, idx) => {
+      const prod = imgMap.get(it.product_id);
+      return {
+        key: it.product_id || `removed-${idx}`,
+        id: it.product_id || null,
+        removed: !it.product_id,
+        name: it.product_name,
+        price: Number(it.product_price),
+        qty: it.quantity,
+        image_url: prod?.image_url || null,
+        stock: prod ? availableStock(prod) : null,
+      };
+    });
   }
 
   const brand = getBranding();
@@ -62,10 +66,12 @@ async function OrderFormPage({ mode, orderId = null }) {
     inside_dhaka:  Number(brand.delivery_charge_inside_dhaka  || 0),
     outside_dhaka: Number(brand.delivery_charge_outside_dhaka || 0),
   };
+  const labelIn  = brand.delivery_label_inside_dhaka  || 'Inside Dhaka';
+  const labelOut = brand.delivery_label_outside_dhaka || 'Outside Dhaka';
 
-  // selection: Map<productId, { id, name, price, image_url, stock, qty }>
+  // Use unique key so deleted products (`id === null`) never collide in the Map!
   const sel = new Map();
-  for (const it of initialItems) sel.set(it.id, it);
+  for (const it of initialItems) sel.set(it.key, it);
 
   const isEdit = mode === 'edit';
   const heading = isEdit ? `Edit ${existing.order_number}` : 'New order';
@@ -73,7 +79,7 @@ async function OrderFormPage({ mode, orderId = null }) {
     ? 'Update items, customer details or charges. Allowed while pending.'
     : 'Create an order on behalf of a customer.';
   const submitLabel = isEdit ? 'Save changes' : 'Create order';
-  const backHref   = isEdit ? `#/admin/orders/${orderId}` : '#/admin/orders';
+  const backHref   = isEdit ? `/admin/orders/${encodeURIComponent(orderId)}` : '/admin/orders';
 
   root.innerHTML = `
     <header class="mb-6">
@@ -125,8 +131,8 @@ async function OrderFormPage({ mode, orderId = null }) {
             <label class="label">Delivery zone</label>
             <select data-zone class="input">
               <option value="">— None —</option>
-              <option value="inside_dhaka"  ${existing?.delivery_zone === 'inside_dhaka'  ? 'selected' : ''}>Inside Dhaka (৳${zoneFee.inside_dhaka})</option>
-              <option value="outside_dhaka" ${existing?.delivery_zone === 'outside_dhaka' ? 'selected' : ''}>Outside Dhaka (৳${zoneFee.outside_dhaka})</option>
+              <option value="inside_dhaka"  ${existing?.delivery_zone === 'inside_dhaka'  ? 'selected' : ''}>${escapeHtml(labelIn)} (৳${zoneFee.inside_dhaka})</option>
+              <option value="outside_dhaka" ${existing?.delivery_zone === 'outside_dhaka' ? 'selected' : ''}>${escapeHtml(labelOut)} (৳${zoneFee.outside_dhaka})</option>
             </select>
           </div>
           <div>
@@ -190,29 +196,28 @@ async function OrderFormPage({ mode, orderId = null }) {
     </form>
   `;
 
-  const form     = root.querySelector('[data-form]');
-  const nameEl   = root.querySelector('[data-name]');
-  const phoneEl  = root.querySelector('[data-phone]');
-  const addrEl   = root.querySelector('[data-address]');
-  const zoneEl   = root.querySelector('[data-zone]');
-  const cnoteEl  = root.querySelector('[data-cnote]');
-  const anoteEl  = root.querySelector('[data-anote]');
-  const searchEl = root.querySelector('[data-search]');
-  const resultsEl= root.querySelector('[data-results]');
-  const itemsEl  = root.querySelector('[data-items]');
-  const subEl    = root.querySelector('[data-subtotal]');
-  const totalEl  = root.querySelector('[data-total]');
-  const discEl   = root.querySelector('[data-discount]');
-  const chargeEl = root.querySelector('[data-charge]');
-  const submitBtn= root.querySelector('[data-submit]');
+  const form          = root.querySelector('[data-form]');
+  const nameEl        = root.querySelector('[data-name]');
+  const phoneEl       = root.querySelector('[data-phone]');
+  const addrEl        = root.querySelector('[data-address]');
+  const zoneEl        = root.querySelector('[data-zone]');
+  const cnoteEl       = root.querySelector('[data-cnote]');
+  const anoteEl       = root.querySelector('[data-anote]');
+  const searchEl      = root.querySelector('[data-search]');
+  const resultsEl     = root.querySelector('[data-results]');
+  const itemsEl       = root.querySelector('[data-items]');
+  const subEl         = root.querySelector('[data-subtotal]');
+  const totalEl       = root.querySelector('[data-total]');
+  const discEl        = root.querySelector('[data-discount]');
+  const chargeEl      = root.querySelector('[data-charge]');
+  const submitBtn     = root.querySelector('[data-submit]');
   const promoEl       = root.querySelector('[data-promo]');
   const promoApplyBtn = root.querySelector('[data-promo-apply]');
   const promoOverEl   = root.querySelector('[data-promo-override]');
   const promoMsgEl    = root.querySelector('[data-promo-msg]');
 
-  let chargeOverridden = isEdit; // don't auto-overwrite charges when editing.
+  let chargeOverridden = isEdit;
   let selectedCustomerId = existing?.customer_id || null;
-  // Carry the originally-attached code on edit so save preserves it unless cleared.
   let appliedCode = existing?.discount_code_info?.code || null;
 
   phoneEl.addEventListener('input', () => {
@@ -294,9 +299,12 @@ async function OrderFormPage({ mode, orderId = null }) {
   custSearchEl.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') custResultsEl.classList.add('hidden');
   });
-  document.addEventListener('click', (e) => {
-    if (!custSearchEl.parentElement.contains(e.target)) custResultsEl.classList.add('hidden');
-  });
+
+  const onDocClickCust = (e) => {
+    if (!custSearchEl.parentElement?.contains(e.target)) custResultsEl.classList.add('hidden');
+  };
+  document.addEventListener('click', onDocClickCust);
+
   custResultsEl.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-cust-pick]');
     if (!btn) return;
@@ -320,7 +328,6 @@ async function OrderFormPage({ mode, orderId = null }) {
   });
 
   /* ---------- Product picker ---------- */
-
   let lastQuery = null;
   let searchTimer = null;
 
@@ -328,7 +335,6 @@ async function OrderFormPage({ mode, orderId = null }) {
     lastQuery = term;
     try {
       const rows = await searchProductsForOrder(term, 10);
-      // Avoid clobbering with stale results.
       if (lastQuery !== term) return;
       paintResults(rows);
     } catch (err) {
@@ -344,17 +350,19 @@ async function OrderFormPage({ mode, orderId = null }) {
       resultsEl.classList.remove('hidden');
       return;
     }
-    resultsEl.innerHTML = filtered.map((p) => `
-      <button type="button" data-pick="${p.id}"
+    resultsEl.innerHTML = filtered.map((p) => {
+      const price = effectivePrice(p);
+      const avail = availableStock(p);
+      return `
+      <button type="button" data-pick="${escapeHtml(p.id)}"
               class="w-full text-left px-3 py-2 hover:bg-[var(--color-primary-soft)] flex items-center gap-3 text-sm">
         ${thumb(p.image_url)}
         <span class="flex-1 min-w-0">
           <span class="block line-clamp-1">${escapeHtml(p.name)}</span>
-          <span class="block text-xs muted">${formatPrice(p.price)} · stock ${p.stock}</span>
+          <span class="block text-xs muted">${formatPrice(price)} · avail ${avail}</span>
         </span>
-      </button>
-    `).join('');
-    // Stash row data so the click handler can read price/name/image without a refetch.
+      </button>`;
+    }).join('');
     resultsEl._rows = new Map(filtered.map((p) => [p.id, p]));
     resultsEl.classList.remove('hidden');
   }
@@ -371,9 +379,10 @@ async function OrderFormPage({ mode, orderId = null }) {
     const term = searchEl.value;
     searchTimer = setTimeout(() => runSearch(term), 220);
   });
-  document.addEventListener('click', (e) => {
-    if (!root.contains(e.target)) resultsEl.classList.add('hidden');
-  });
+  const onDocClickProd = (e) => {
+    if (!searchEl.parentElement?.contains(e.target)) resultsEl.classList.add('hidden');
+  };
+  document.addEventListener('click', onDocClickProd);
   searchEl.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') resultsEl.classList.add('hidden');
   });
@@ -384,8 +393,14 @@ async function OrderFormPage({ mode, orderId = null }) {
     const p = resultsEl._rows?.get(btn.dataset.pick);
     if (!p) return;
     sel.set(p.id, {
-      id: p.id, name: p.name, price: Number(p.price),
-      image_url: p.image_url, stock: p.stock, qty: 1,
+      key: p.id,
+      id: p.id,
+      removed: false,
+      name: p.name,
+      price: effectivePrice(p),
+      image_url: p.image_url,
+      stock: availableStock(p),
+      qty: 1,
     });
     searchEl.value = '';
     resultsEl.classList.add('hidden');
@@ -401,7 +416,7 @@ async function OrderFormPage({ mode, orderId = null }) {
       return;
     }
     itemsEl.innerHTML = '';
-    for (const [pid, it] of sel) {
+    for (const [key, it] of sel) {
       const row = document.createElement('div');
       row.className = 'py-2.5 flex items-center gap-3';
       row.innerHTML = `
@@ -409,7 +424,8 @@ async function OrderFormPage({ mode, orderId = null }) {
         <div class="flex-1 min-w-0">
           <div class="text-sm font-medium line-clamp-1">${escapeHtml(it.name)}</div>
           <div class="text-xs muted">
-            ${formatPrice(it.price)}${it.stock != null ? ` · stock ${it.stock}` : ''}
+            ${formatPrice(it.price)}${it.stock != null ? ` · avail ${it.stock}` : ''}
+            ${it.removed ? ' · <span style="color:#b91c1c">removed product (remove to save)</span>' : ''}
           </div>
         </div>
         <input data-qty type="number" min="1" value="${it.qty}" class="input text-right" style="width:5rem" />
@@ -423,7 +439,7 @@ async function OrderFormPage({ mode, orderId = null }) {
         paintTotals();
       });
       row.querySelector('[data-rm]').addEventListener('click', () => {
-        sel.delete(pid);
+        sel.delete(key);
         paintItems(); paintTotals();
       });
       itemsEl.appendChild(row);
@@ -459,7 +475,6 @@ async function OrderFormPage({ mode, orderId = null }) {
     promoMsgEl.classList.remove('hidden');
   }
   promoEl.addEventListener('input', () => {
-    // Editing the field invalidates any prior auto-fill until re-applied.
     if (promoEl.value.trim() !== (appliedCode || '')) appliedCode = null;
   });
   promoApplyBtn.addEventListener('click', async () => {
@@ -480,7 +495,6 @@ async function OrderFormPage({ mode, orderId = null }) {
         discEl.value = String(result.discountAmount);
         setPromoMsg(`Applied — saves ${formatPrice(result.discountAmount)}.`, true);
       } else if (promoOverEl.checked) {
-        // Admin override: accept the code without server validation; discount must be entered manually.
         appliedCode = code;
         setPromoMsg('Code attached via admin override — set discount amount manually.', true);
       } else {
@@ -503,7 +517,9 @@ async function OrderFormPage({ mode, orderId = null }) {
     if (phoneEl.value.replace(/\D/g, '').length < 7)
       return showToast('Phone is required.', { variant: 'error' });
     if (addrEl.value.trim().length < 5)   return showToast('Address is required.', { variant: 'error' });
-    if (sel.size === 0)                   return showToast('Add at least one item.', { variant: 'error' });
+    const validItems = Array.from(sel.values()).filter((it) => it.id);
+    if (validItems.length === 0)          return showToast('Add at least one active product.', { variant: 'error' });
+    if (validItems.length !== sel.size)   return showToast('Please remove deleted products before saving.', { variant: 'error' });
 
     submitBtn.disabled = true;
     submitBtn.textContent = isEdit ? 'Saving…' : 'Creating…';
@@ -520,7 +536,7 @@ async function OrderFormPage({ mode, orderId = null }) {
         charge_amount: Number(chargeEl.value) || 0,
         discount_code: appliedCode || null,
         discount_override: promoOverEl.checked,
-        items: Array.from(sel.values()).map((it) => ({ product_id: it.id, qty: it.qty })),
+        items: validItems.map((it) => ({ product_id: it.id, qty: it.qty })),
       };
       if (isEdit) {
         await updateOrderPending({ orderId, payload });
@@ -538,12 +554,21 @@ async function OrderFormPage({ mode, orderId = null }) {
     }
   });
 
+  // Clean up document-level click listeners and timers on unmount.
+  root._unmount = () => {
+    clearTimeout(custTimer);
+    clearTimeout(searchTimer);
+    document.removeEventListener('click', onDocClickCust);
+    document.removeEventListener('click', onDocClickProd);
+  };
+
   return root;
 }
 
 function thumb(url) {
-  if (url) {
-    return `<img src="${escapeHtml(url)}" alt=""
+  const safe = safeImageSrc(url);
+  if (safe) {
+    return `<img src="${escapeHtml(safe)}" alt=""
                  class="w-10 h-10 rounded object-cover shrink-0"
                  style="border:1px solid var(--color-border);background:var(--color-surface)" />`;
   }

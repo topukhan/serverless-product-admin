@@ -1,13 +1,36 @@
 import { loginCustomer, isCustomerLoggedIn } from '../services/customer-auth.js';
+import { getFlag } from '../services/branding.js';
+import { navigate } from '../services/router.js';
 import { showToast } from '../components/toast.js';
 import { wirePasswordToggle, eyeIcon } from '../lib/password-toggle.js';
+import { userFriendlyError } from '../lib/error-service.js';
 
-export async function LoginPage() {
+export async function LoginPage(params) {
   const root = document.createElement('section');
   root.className = 'container-x py-10 max-w-md';
 
+  const rawRedirect = String(params?.query?.redirect || '').trim();
+  const safeRedirect = rawRedirect.startsWith('/') && !rawRedirect.startsWith('//')
+    ? rawRedirect
+    : '/account';
+
   if (isCustomerLoggedIn()) {
-    location.hash = '#/account';
+    navigate(safeRedirect, { replace: true });
+    return root;
+  }
+
+  if (!getFlag('enable_customer_accounts')) {
+    root.innerHTML = `
+      <div class="card p-6 sm:p-8 text-center space-y-3">
+        <h1 class="text-xl font-bold">No account needed</h1>
+        <p class="muted text-sm leading-relaxed">
+          You can place orders as a guest and track any order directly with your order number and phone number.
+        </p>
+        <div class="flex justify-center gap-3 pt-2">
+          <a href="/track-order" class="btn btn-primary text-sm">Track order</a>
+          <a href="/products" class="btn btn-ghost text-sm">Browse products</a>
+        </div>
+      </div>`;
     return root;
   }
 
@@ -37,8 +60,8 @@ export async function LoginPage() {
       <p data-error class="text-sm hidden" style="color:#b91c1c"></p>
       <button type="submit" class="btn btn-primary w-full">Sign in</button>
       <div class="flex items-center justify-between text-xs muted">
-        <a href="#/forgot-password" class="underline">Forgot password?</a>
-        <span>New here? <a href="#/register" class="underline">Create an account</a></span>
+        <a href="/forgot-password" class="underline">Forgot password?</a>
+        <span>New here? <a href="/register" class="underline">Create an account</a></span>
       </div>
     </form>
   `;
@@ -58,9 +81,9 @@ export async function LoginPage() {
         password:   form.querySelector('[data-pw]').value,
       });
       showToast('Welcome back', { variant: 'success' });
-      location.hash = '#/account';
+      navigate(safeRedirect, { replace: true });
     } catch (err) {
-      errEl.textContent = err.message || 'Sign-in failed.';
+      errEl.textContent = userFriendlyError(err, { context: 'customer-login' });
       errEl.classList.remove('hidden');
       submit.disabled = false; submit.textContent = 'Sign in';
     }

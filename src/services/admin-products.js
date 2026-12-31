@@ -1,9 +1,8 @@
 import { supabase } from './supabase.js';
-import { toWebp } from '../lib/image.js';
+import { invalidateCatalogCache } from './products.js';
+import { uploadBucketImage, pathFromBucketUrl, deleteBucketImageByUrl } from './storage.js';
 
 const PRODUCTS_BUCKET = 'products';
-
-/* ---------- Reads ---------- */
 
 export async function getAdminProducts() {
   const { data, error } = await supabase
@@ -12,7 +11,7 @@ export async function getAdminProducts() {
     .order('display_order', { ascending: true })
     .order('created_at', { ascending: false });
   if (error) throw error;
-  return data;
+  return data || [];
 }
 
 export async function getAdminProduct(id) {
@@ -32,16 +31,15 @@ export async function getAllCategories() {
   const { data, error } = await supabase
     .from('categories').select('*').order('name');
   if (error) throw error;
-  return data;
+  return data || [];
 }
-
-/* ---------- Writes ---------- */
 
 export async function createProduct(payload, categoryIds = []) {
   const { data, error } = await supabase
     .from('products').insert(payload).select().single();
   if (error) throw error;
   if (categoryIds.length > 0) await syncCategories(data.id, categoryIds);
+  invalidateCatalogCache();
   return data;
 }
 
@@ -50,61 +48,36 @@ export async function updateProduct(id, payload, categoryIds = null) {
     .from('products').update(payload).eq('id', id).select().single();
   if (error) throw error;
   if (categoryIds !== null) await syncCategories(id, categoryIds);
+  invalidateCatalogCache();
   return data;
 }
 
 export async function deleteProduct(product) {
-  // Best-effort: remove storage objects we own. External URLs are skipped.
-  const owned = imageUrlsOwnedByUs(product);
+  const owned = [product.image_url, ...(product.gallery_urls || [])]
+    .map((u) => pathFromBucketUrl(PRODUCTS_BUCKET, u))
+    .filter(Boolean);
   if (owned.length) {
     await supabase.storage.from(PRODUCTS_BUCKET).remove(owned).catch(() => {});
   }
-  // Cascade in DB drops product_categories, reviews, questions automatically.
   const { error } = await supabase.from('products').delete().eq('id', product.id);
   if (error) throw error;
+  invalidateCatalogCache();
 }
 
 async function syncCategories(productId, categoryIds) {
-  await supabase.from('product_categories').delete().eq('product_id', productId);
+  const { error: delErr } = await supabase
+    .from('product_categories').delete().eq('product_id', productId);
+  if (delErr) throw delErr;
   if (categoryIds.length === 0) return;
   const rows = categoryIds.map((cid) => ({ product_id: productId, category_id: cid }));
   const { error } = await supabase.from('product_categories').insert(rows);
   if (error) throw error;
 }
 
-/* ---------- Storage helpers ---------- */
-
-export async function uploadProductImage(file) {
-  const slim = await toWebp(file);
-  const ext = (slim.name.split('.').pop() || 'jpg').toLowerCase();
-  const safeExt = /^[a-z0-9]+$/.test(ext) ? ext : 'jpg';
-  const path = `${crypto.randomUUID()}.${safeExt}`;
-
-  const { error } = await supabase.storage
-    .from(PRODUCTS_BUCKET)
-    .upload(path, slim, { contentType: slim.type, upsert: false });
-  if (error) throw error;
-
-  const { data } = supabase.storage.from(PRODUCTS_BUCKET).getPublicUrl(path);
-  return { url: data.publicUrl, path };
+export function uploadProductImage(file) {
+  return uploadBucketImage(PRODUCTS_BUCKET, file);
 }
 
-// Convert a public URL back to a storage path if it points at our bucket.
-export function pathFromPublicUrl(url) {
-  if (!url) return null;
-  const marker = `/storage/v1/object/public/${PRODUCTS_BUCKET}/`;
-  const i = url.indexOf(marker);
-  if (i === -1) return null;
-  return url.slice(i + marker.length);
-}
-
-function imageUrlsOwnedByUs(product) {
-  const all = [product.image_url, ...(product.gallery_urls || [])];
-  return all.map(pathFromPublicUrl).filter(Boolean);
-}
-
-export async function deleteProductImageByUrl(url) {
-  const path = pathFromPublicUrl(url);
-  if (!path) return; // external URL — nothing for us to delete
-  await supabase.storage.from(PRODUCTS_BUCKET).remove([path]).catch(() => {});
+export function deleteProductImageByUrl(url) {
+  return deleteBucketImageByUrl(PRODUCTS_BUCKET, url);
 }

@@ -1,9 +1,11 @@
-import { listOrders, getDashboardStats } from '../../services/admin-orders.js';
+import { listOrders, getDashboardStats, fetchOrdersForExport } from '../../services/admin-orders.js';
 import { supabase } from '../../services/supabase.js';
 import { ORDER_STATUSES } from '../../services/orders.js';
 import { formatPrice } from '../../services/products.js';
-import { statusBadge } from '../../components/status-badge.js';
+import { statusBadge, paymentStatusBadge } from '../../components/status-badge.js';
+import { showToast } from '../../components/toast.js';
 import { escapeHtml } from '../../lib/dom.js';
+import { COURIER_PRESETS, computeCodDue, downloadCourierCsv } from '../../integrations/courier-csv.js';
 
 const PAGE_SIZE = 30;
 
@@ -14,13 +16,14 @@ const DATE_PRESETS = [
   { key: 'last_30',    label: 'Last 30 days' },
   { key: 'last_90',    label: 'Last 90 days' },
   { key: 'all',        label: 'All time' },
+  { key: 'custom',     label: 'Custom range' },
 ];
 
 function rangeFor(key) {
   const now = new Date();
   if (key === 'all') return { from: null, to: null };
   if (key === 'today') {
-    const s = new Date(now); s.setHours(0,0,0,0);
+    const s = new Date(now); s.setHours(0, 0, 0, 0);
     return { from: s.toISOString(), to: now.toISOString() };
   }
   if (key === 'this_month') {
@@ -28,7 +31,7 @@ function rangeFor(key) {
     return { from: s.toISOString(), to: now.toISOString() };
   }
   const days = { last_7: 7, last_30: 30, last_90: 90 }[key] ?? 7;
-  const s = new Date(now); s.setDate(s.getDate() - days); s.setHours(0,0,0,0);
+  const s = new Date(now); s.setDate(s.getDate() - days); s.setHours(0, 0, 0, 0);
   return { from: s.toISOString(), to: now.toISOString() };
 }
 
@@ -39,8 +42,14 @@ export async function AdminOrdersListPage(params) {
   const q = params?.query || {};
   let filterStatus = q.status || '';
   let filterSource = q.source || '';
-  let datePreset   = q.preset || 'last_7';
-  let { from: filterFrom, to: filterTo } = rangeFor(datePreset);
+  let datePreset   = (q.from || q.to) ? 'custom' : (q.preset || 'last_7');
+  let filterFrom   = q.from || null;
+  let filterTo     = q.to || null;
+  if (datePreset !== 'custom') {
+    const r = rangeFor(datePreset);
+    filterFrom = r.from;
+    filterTo   = r.to;
+  }
   let searchTerm = '';
   let offset = 0;
 
@@ -50,7 +59,10 @@ export async function AdminOrdersListPage(params) {
         <h1 class="text-2xl sm:text-3xl font-bold tracking-tight">Orders</h1>
         <p class="muted text-sm mt-1" data-summary></p>
       </div>
-      <a href="#/admin/orders/new" class="btn btn-primary text-sm">+ New order</a>
+      <div class="flex items-center gap-2 flex-wrap">
+        <button type="button" data-export-csv class="btn btn-ghost text-sm">Export Courier CSV</button>
+        <a href="/admin/orders/new" class="btn btn-primary text-sm">+ New order</a>
+      </div>
     </header>
 
     <div class="card p-4 sm:p-5 mb-5 space-y-3">
@@ -61,9 +73,10 @@ export async function AdminOrdersListPage(params) {
         <label class="flex items-center gap-2">
           <span class="muted text-xs uppercase tracking-wider">Date</span>
           <select data-date class="input text-sm py-1.5" style="width:auto">
-            ${DATE_PRESETS.map((p) =>
-              `<option value="${p.key}" ${p.key === datePreset ? 'selected' : ''}>${p.label}</option>`
-            ).join('')}
+            ${DATE_PRESETS
+              .filter((p) => p.key !== 'custom' || datePreset === 'custom')
+              .map((p) => `<option value="${p.key}" ${p.key === datePreset ? 'selected' : ''}>${p.label}</option>`)
+              .join('')}
           </select>
         </label>
 
@@ -79,7 +92,7 @@ export async function AdminOrdersListPage(params) {
               <button type="button" data-source="${o.k}"
                       class="px-3 py-1 text-xs transition"
                       style="background:${o.k === filterSource ? 'var(--color-primary)' : 'transparent'};
-                             color:${o.k === filterSource ? '#fff' : 'var(--color-text)'}">${o.l}</button>
+                             color:${o.k === filterSource ? 'var(--color-primary-fg, #fff)' : 'var(--color-text)'}">${o.l}</button>
             `).join('')}
           </div>
         </div>
@@ -93,12 +106,15 @@ export async function AdminOrdersListPage(params) {
   `;
 
   const summaryEl = root.querySelector('[data-summary]');
-  const listEl = root.querySelector('[data-list]');
-  const pagerEl = root.querySelector('[data-pager]');
-  const pillsEl = root.querySelector('[data-status-pills]');
-  const searchEl = root.querySelector('[data-search]');
-  const dateEl  = root.querySelector('[data-date]');
-  const sourceEl = root.querySelector('[data-source-seg]');
+  const listEl    = root.querySelector('[data-list]');
+  const pagerEl   = root.querySelector('[data-pager]');
+  const pillsEl   = root.querySelector('[data-status-pills]');
+  const searchEl  = root.querySelector('[data-search]');
+  const dateEl    = root.querySelector('[data-date]');
+  const sourceEl  = root.querySelector('[data-source-seg]');
+  const exportBtn = root.querySelector('[data-export-csv]');
+
+  exportBtn.addEventListener('click', () => openCourierExportModal(filterStatus || 'approved'));
 
   dateEl.addEventListener('change', () => {
     datePreset = dateEl.value;
@@ -121,7 +137,7 @@ export async function AdminOrdersListPage(params) {
     sourceEl.querySelectorAll('[data-source]').forEach((b) => {
       const active = b.dataset.source === filterSource;
       b.style.background = active ? 'var(--color-primary)' : 'transparent';
-      b.style.color = active ? '#fff' : 'var(--color-text)';
+      b.style.color = active ? 'var(--color-primary-fg, #fff)' : 'var(--color-text)';
     });
   }
 
@@ -139,7 +155,7 @@ export async function AdminOrdersListPage(params) {
                 class="text-xs px-3 py-1.5 rounded-full transition"
                 style="border:1px solid ${active ? 'var(--color-primary)' : 'var(--color-border)'};
                        background:${active ? 'var(--color-primary)' : 'var(--color-surface)'};
-                       color:${active ? '#fff' : 'var(--color-text)'}">
+                       color:${active ? 'var(--color-primary-fg, #fff)' : 'var(--color-text)'}">
           ${escapeHtml(p.label)}
           <span class="ml-1 opacity-80">${p.count}</span>
         </button>
@@ -231,10 +247,131 @@ export async function AdminOrdersListPage(params) {
     `;
   }
 
+  root._unmount = () => clearTimeout(searchTimer);
+
   paintSourceSeg();
   await reloadCounts();
   await reload();
   return root;
+}
+
+/* ---------- Courier CSV Export Modal ---------- */
+
+async function openCourierExportModal(initialStatus = 'approved') {
+  const backdrop = document.createElement('div');
+  backdrop.className = 'fixed inset-0 z-50 flex items-center justify-center p-4';
+  backdrop.style.background = 'rgb(15 17 13 / 0.5)';
+  backdrop.style.backdropFilter = 'blur(4px)';
+
+  const modal = document.createElement('div');
+  modal.className = 'card w-full max-w-2xl max-h-[85vh] flex flex-col p-5 sm:p-6 shadow-xl';
+  modal.innerHTML = `
+    <div class="flex items-start justify-between gap-3">
+      <div>
+        <h2 class="text-lg font-semibold">Export orders for courier</h2>
+        <p class="text-xs muted mt-0.5">
+          COD amount is calculated from the saved order total minus <strong>verified</strong> advance payments.
+        </p>
+      </div>
+      <button type="button" data-close class="btn-icon" aria-label="Close">✕</button>
+    </div>
+
+    <div class="mt-4 grid sm:grid-cols-2 gap-3">
+      <div>
+        <label class="label">Courier format</label>
+        <select data-preset class="input text-sm">
+          ${Object.entries(COURIER_PRESETS).map(([k, p]) =>
+            `<option value="${k}">${escapeHtml(p.label)}</option>`
+          ).join('')}
+        </select>
+      </div>
+      <div>
+        <label class="label">Order status</label>
+        <select data-status class="input text-sm">
+          <option value="approved" ${initialStatus === 'approved' ? 'selected' : ''}>Approved (ready to ship)</option>
+          <option value="pending"  ${initialStatus === 'pending'  ? 'selected' : ''}>Pending</option>
+          <option value="shipped"  ${initialStatus === 'shipped'  ? 'selected' : ''}>Shipped</option>
+          <option value=""         ${!initialStatus               ? 'selected' : ''}>All statuses</option>
+        </select>
+      </div>
+    </div>
+
+    <div data-preview class="mt-4 flex-1 overflow-auto rounded-lg p-3 text-xs"
+         style="background:var(--color-bg); border:1px solid var(--color-border)">
+      Loading preview…
+    </div>
+
+    <div class="mt-4 flex items-center justify-between gap-3 flex-wrap">
+      <span data-count class="text-xs muted"></span>
+      <div class="flex gap-2">
+        <button type="button" data-close class="btn btn-ghost text-sm">Cancel</button>
+        <button type="button" data-download class="btn btn-primary text-sm" disabled>Download CSV</button>
+      </div>
+    </div>
+  `;
+
+  backdrop.appendChild(modal);
+  document.body.appendChild(backdrop);
+
+  const presetEl  = modal.querySelector('[data-preset]');
+  const statusEl  = modal.querySelector('[data-status]');
+  const previewEl = modal.querySelector('[data-preview]');
+  const countEl   = modal.querySelector('[data-count]');
+  const dlBtn     = modal.querySelector('[data-download]');
+
+  let currentOrders = [];
+
+  async function loadPreview() {
+    previewEl.textContent = 'Loading orders…';
+    dlBtn.disabled = true;
+    try {
+      currentOrders = await fetchOrdersForExport({ status: statusEl.value || null, limit: 200 });
+      countEl.textContent = `${currentOrders.length} order${currentOrders.length === 1 ? '' : 's'} ready`;
+      if (currentOrders.length === 0) {
+        previewEl.innerHTML = `<p class="muted text-center py-6">No orders match that status.</p>`;
+        return;
+      }
+      dlBtn.disabled = false;
+      previewEl.innerHTML = `
+        <table class="w-full text-left border-collapse">
+          <thead>
+            <tr class="border-b muted" style="border-color:var(--color-border)">
+              <th class="py-1.5 pr-2">Order</th>
+              <th class="py-1.5 pr-2">Customer</th>
+              <th class="py-1.5 pr-2">Phone</th>
+              <th class="py-1.5 text-right">COD Due</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${currentOrders.slice(0, 15).map((o) => `
+              <tr class="border-b" style="border-color:var(--color-border)">
+                <td class="py-1.5 pr-2 font-mono">${escapeHtml(o.order_number)}</td>
+                <td class="py-1.5 pr-2">${escapeHtml(o.customer_name)}</td>
+                <td class="py-1.5 pr-2 font-mono">${escapeHtml(o.customer_phone)}</td>
+                <td class="py-1.5 text-right font-semibold">${formatPrice(computeCodDue(o))}</td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+        ${currentOrders.length > 15 ? `<p class="muted mt-2">Showing first 15 of ${currentOrders.length} rows.</p>` : ''}
+      `;
+    } catch (err) {
+      previewEl.innerHTML = `<p style="color:#b91c1c">${escapeHtml(err.message || 'Could not load orders.')}</p>`;
+    }
+  }
+
+  statusEl.addEventListener('change', loadPreview);
+  dlBtn.addEventListener('click', () => {
+    if (!currentOrders.length) return;
+    downloadCourierCsv(currentOrders, presetEl.value);
+    showToast(`Exported ${currentOrders.length} orders`, { variant: 'success' });
+    backdrop.remove();
+  });
+
+  modal.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => backdrop.remove()));
+  backdrop.addEventListener('click', (e) => { if (e.target === backdrop) backdrop.remove(); });
+
+  loadPreview();
 }
 
 async function fetchUnreadMap(orderIds) {
@@ -256,7 +393,7 @@ async function fetchUnreadMap(orderIds) {
 function orderRow(o, unread = 0) {
   const isNew = o.status === 'pending' && !o.viewed_at;
   const row = document.createElement('a');
-  row.href = `#/admin/orders/${o.id}`;
+  row.href = `/admin/orders/${encodeURIComponent(o.id)}`;
   row.className = 'card p-4 flex items-center gap-4 hover:shadow-sm transition';
   if (isNew) row.style.borderColor = '#b91c1c';
   const placed = new Date(o.placed_at).toLocaleString();
@@ -265,6 +402,9 @@ function orderRow(o, unread = 0) {
       <div class="flex items-center gap-2 flex-wrap">
         <span class="font-mono font-medium">${escapeHtml(o.order_number)}</span>
         ${statusBadge(o.status)}
+        ${o.payment_method && o.payment_method !== 'cod' && o.payment_status
+          ? paymentStatusBadge(o.payment_status)
+          : ''}
         ${sourceBadge(o.source)}
         ${isNew
           ? `<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded-full"
@@ -282,7 +422,7 @@ function orderRow(o, unread = 0) {
         <span class="font-medium">${escapeHtml(o.customer_name)}</span>
         <span class="muted"> · ${escapeHtml(o.customer_phone)}</span>
       </div>
-      <div class="text-xs muted mt-0.5">${placed}</div>
+      <div class="text-xs muted mt-0.5">${escapeHtml(placed)}</div>
     </div>
     <div class="text-right">
       <div class="font-semibold" style="color:var(--color-primary)">

@@ -7,10 +7,11 @@ import { ImageUploader } from '../../components/image-uploader.js';
 import { showToast } from '../../components/toast.js';
 import { confirmDialog } from '../../components/dialog.js';
 import { escapeHtml } from '../../lib/dom.js';
+import { safeImageSrc } from '../../lib/safe-url.js';
 
 export async function AdminBannersPage() {
-  const root = document.createElement('div');
-  root.className = 'container-x py-8';
+  const root = document.createElement('section');
+  root.className = 'p-6 sm:p-8 max-w-4xl';
 
   root.innerHTML = `
     <div class="flex items-start justify-between gap-3 mb-6">
@@ -48,8 +49,9 @@ export async function AdminBannersPage() {
     const thumb = document.createElement('div');
     thumb.className = 'w-20 h-14 rounded-md shrink-0 overflow-hidden';
     thumb.style.cssText = 'background:var(--color-bg); border:1px solid var(--color-border);';
-    if (slide.image_url) {
-      thumb.innerHTML = `<img src="${escapeHtml(slide.image_url)}" class="w-full h-full object-cover" alt="" />`;
+    const safeThumb = safeImageSrc(slide.image_url);
+    if (safeThumb) {
+      thumb.innerHTML = `<img src="${escapeHtml(safeThumb)}" class="w-full h-full object-cover" alt="" />`;
     } else {
       thumb.style.background = 'linear-gradient(135deg, var(--color-primary) 0%, var(--color-primary-hover) 100%)';
     }
@@ -96,7 +98,7 @@ export async function AdminBannersPage() {
     delBtn.addEventListener('click', async () => {
       const ok = await confirmDialog({ title: 'Delete slide?', message: 'This cannot be undone.', confirmText: 'Delete' });
       if (!ok) return;
-      try { await deleteBannerSlide(slide.id); showToast('Slide deleted'); reload(); }
+      try { await deleteBannerSlide(slide.id, slide.image_url); showToast('Slide deleted'); reload(); }
       catch (e) { showToast(e.message, { variant: 'error' }); }
     });
 

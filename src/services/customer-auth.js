@@ -1,21 +1,11 @@
 import { supabase } from './supabase.js';
-
-// =====================================================================
-// Self-managed customer auth.
-//   Customers register with phone or email + password. We hash the
-//   password ourselves (bcrypt, in Postgres) and the server returns an
-//   opaque session token that we keep in localStorage. Every customer-
-//   facing RPC takes that token. No Supabase Auth involvement, so no
-//   confirmation emails, no SMTP rate limits.
-//
-// localStorage key: customer_token_v1 (uuid string)
-// =====================================================================
+import { isNetworkError, userFriendlyError } from '../lib/error-service.js';
 
 const TOKEN_KEY = 'customer_token_v1';
 const PROFILE_KEY = 'customer_profile_v1';
 const AUTH_EVENT = 'customer-auth:changed';
 
-let cachedProfile = undefined; // undefined = not loaded; null = signed out
+let cachedProfile = undefined;
 
 export function getCustomerToken() {
   try { return localStorage.getItem(TOKEN_KEY) || null; } catch { return null; }
@@ -52,10 +42,12 @@ export function onCustomerAuthChange(handler) {
 }
 
 export async function registerCustomer({ identifier, password, fullName }) {
-  if (!identifier || identifier.trim().length < 3)
-    throw new Error('Please enter a phone or email.');
-  if (!password || password.length < 6)
-    throw new Error('Password must be at least 6 characters.');
+  if (!identifier || identifier.trim().length < 3) {
+    throw safeAuthErr('Please enter a valid phone number or email.');
+  }
+  if (!password || password.length < 8) {
+    throw safeAuthErr('Password must be at least 8 characters.');
+  }
 
   const { data, error } = await supabase.rpc('register_customer', {
     payload: {
@@ -65,6 +57,7 @@ export async function registerCustomer({ identifier, password, fullName }) {
     },
   });
   if (error) throw mapError(error);
+  if (data && data.ok === false) throw mapError({ message: data.error });
   return data;
 }
 
@@ -74,7 +67,8 @@ export async function loginCustomer({ identifier, password }) {
     p_password: password || '',
   });
   if (error) throw mapError(error);
-  // Server responds with token + profile snapshot.
+  if (!data || data.ok === false) throw mapError({ message: data?.error || 'invalid_credentials' });
+
   setCustomerSession(data.token, {
     customer_id: data.customer_id,
     full_name:   data.full_name,
@@ -84,9 +78,8 @@ export async function loginCustomer({ identifier, password }) {
   return data;
 }
 
-// Same shape as loginCustomer's response — used after registration so the
-// freshly created token starts a session immediately.
 export function applyCustomerSession(data) {
+  if (!data?.token) return;
   setCustomerSession(data.token, {
     customer_id: data.customer_id,
     full_name:   data.full_name,
@@ -97,23 +90,21 @@ export function applyCustomerSession(data) {
 
 export async function logoutCustomer() {
   const token = getCustomerToken();
+  setCustomerSession(null, null);
   if (token) {
     try { await supabase.rpc('logout_customer', { p_token: token }); } catch {}
   }
-  setCustomerSession(null, null);
 }
 
 export async function fetchCustomerProfile() {
   const token = getCustomerToken();
   if (!token) return null;
   const { data, error } = await supabase.rpc('get_customer_by_token', { p_token: token });
-  if (error) throw error;
+  if (error) throw mapError(error);
   if (!data) {
-    // Token invalid / expired — clean up.
     setCustomerSession(null, null);
     return null;
   }
-  // Refresh the cached snapshot.
   cachedProfile = data;
   try { localStorage.setItem(PROFILE_KEY, JSON.stringify(data)); } catch {}
   return data;
@@ -121,52 +112,54 @@ export async function fetchCustomerProfile() {
 
 export async function updateCustomerProfile(payload) {
   const token = getCustomerToken();
-  if (!token) throw new Error('You are not signed in.');
+  if (!token) throw safeAuthErr('You are not signed in.');
   const { data, error } = await supabase.rpc('update_customer_profile', {
     p_token: token, payload,
   });
   if (error) throw mapError(error);
-  // Refresh cache so the header etc. see the new name immediately.
   await fetchCustomerProfile();
   return data;
 }
 
 export async function changeCustomerPassword({ oldPassword, newPassword }) {
   const token = getCustomerToken();
-  if (!token) throw new Error('You are not signed in.');
-  if (!newPassword || newPassword.length < 6)
-    throw new Error('New password must be at least 6 characters.');
+  if (!token) throw safeAuthErr('You are not signed in.');
+  if (!newPassword || newPassword.length < 8) {
+    throw safeAuthErr('New password must be at least 8 characters.');
+  }
   const { data, error } = await supabase.rpc('change_customer_password', {
     p_token: token,
     p_old_password: oldPassword || '',
     p_new_password: newPassword,
   });
   if (error) throw mapError(error);
+  if (data && data.ok === false) throw mapError({ message: data.error });
   return data;
 }
 
+function safeAuthErr(msg) {
+  return Object.assign(new Error(msg), { userSafe: true });
+}
+
 function mapError(err) {
-  const m = (err.message || '').toLowerCase();
-  if (m.includes('locked_until')) {
-    // Postgres re-raises the message with a timestamp; turn it into minutes-from-now.
-    const stamp = (err.message || '').split(':').slice(1).join(':').trim();
-    const until = stamp ? new Date(stamp) : null;
-    if (until && !isNaN(until)) {
-      const mins = Math.max(1, Math.ceil((until - new Date()) / 60000));
-      return new Error(`Too many failed attempts. Try again in about ${mins} minute${mins === 1 ? '' : 's'}.`);
-    }
-    return new Error('Too many failed attempts. Try again later.');
+  if (isNetworkError(err)) return safeAuthErr(userFriendlyError(err, { context: 'customer-auth' }));
+  const m = (err?.message || '').toLowerCase();
+  if (m.includes('accounts_disabled'))  return safeAuthErr('Customer accounts are currently disabled. You can checkout directly as a guest.');
+  if (m.includes('account_locked') || m.includes('locked_until')) {
+    return safeAuthErr('Too many failed sign-in attempts. Please wait 30 minutes and try again.');
   }
-  if (m.includes('invalid_credentials')) return new Error('Wrong phone/email or password.');
-  if (m.includes('phone_taken'))         return new Error('That phone number is already registered.');
-  if (m.includes('email_taken'))         return new Error('That email is already registered.');
-  if (m.includes('weak_password'))       return new Error('Password must be at least 6 characters.');
-  if (m.includes('invalid_phone'))       return new Error('Please enter a valid phone number.');
-  if (m.includes('invalid_email'))       return new Error('Please enter a valid email address.');
-  if (m.includes('invalid_identifier'))  return new Error('Please enter a phone or email.');
-  if (m.includes('identifier_required')) return new Error('Keep at least a phone number or email on your account.');
-  if (m.includes('invalid_zone'))        return new Error('Please choose a valid delivery zone.');
-  if (m.includes('unauthenticated'))     return new Error('Please sign in again.');
-  if (m.includes('customer_missing'))    return new Error('Customer not found.');
-  return err;
+  if (m.includes('rate_limit'))          return safeAuthErr('Too many attempts. Please wait a few minutes and try again.');
+  if (m.includes('invalid_credentials')) return safeAuthErr('Wrong phone/email or password.');
+  if (m.includes('account_exists') || m.includes('identifier_taken') || m.includes('phone_taken') || m.includes('email_taken')) {
+    return safeAuthErr('An account with that phone or email already exists.');
+  }
+  if (m.includes('weak_password'))       return safeAuthErr('Password must be 8–72 characters.');
+  if (m.includes('invalid_phone'))       return safeAuthErr('Please enter a valid 11-digit mobile number.');
+  if (m.includes('invalid_email'))       return safeAuthErr('Please enter a valid email address.');
+  if (m.includes('invalid_identifier'))  return safeAuthErr('Please enter a valid phone number or email.');
+  if (m.includes('identifier_required')) return safeAuthErr('Keep at least a phone number or email on your account.');
+  if (m.includes('invalid_zone'))        return safeAuthErr('Please choose a valid delivery zone.');
+  if (m.includes('unauthenticated'))     return safeAuthErr('Please sign in again.');
+  if (m.includes('customer_missing'))    return safeAuthErr('Customer not found.');
+  return safeAuthErr(userFriendlyError(err, { context: 'customer-auth' }));
 }

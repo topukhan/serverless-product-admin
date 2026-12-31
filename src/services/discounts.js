@@ -1,9 +1,16 @@
 import { supabase } from './supabase.js';
 import { getCustomerToken } from './customer-auth.js';
+import { isNetworkError, userFriendlyError } from '../lib/error-service.js';
 
-// Live preview for the checkout/admin UI. Returns:
-//   { valid: true,  codeId, discountAmount }
-//   { valid: false, message }                — generic, anti-enumeration
+const FEATURED_TTL_MS = 60_000;
+let featuredCache = null;
+let featuredInFlight = null;
+
+export function invalidateFeaturedCodesCache() {
+  featuredCache = null;
+  featuredInFlight = null;
+}
+
 export async function validateCode({ code, subtotal }) {
   const trimmed = (code || '').trim();
   if (!trimmed) return { valid: false, message: 'Enter a promo code.' };
@@ -13,7 +20,12 @@ export async function validateCode({ code, subtotal }) {
     p_subtotal: subtotal,
     p_customer_token: getCustomerToken(),
   });
-  if (error) return { valid: false, message: 'Invalid or expired promo code.' };
+  if (error) {
+    if (isNetworkError(error)) {
+      return { valid: false, message: userFriendlyError(error, { context: 'discount' }) };
+    }
+    return { valid: false, message: 'Invalid or expired promo code.' };
+  }
   if (!data?.valid) {
     return { valid: false, message: mapReason(data?.reason) };
   }
@@ -24,15 +36,25 @@ export async function validateCode({ code, subtotal }) {
   };
 }
 
-// Public — codes the admin has marked as `featured`. Used by the sitewide
-// announcement bar and the cart banner. Returns [] gracefully on error.
 export async function getFeaturedCodes() {
-  const { data, error } = await supabase.rpc('get_featured_codes');
-  if (error) return [];
-  return Array.isArray(data) ? data : [];
+  if (featuredCache && Date.now() - featuredCache.ts < FEATURED_TTL_MS) {
+    return featuredCache.data;
+  }
+  if (featuredInFlight) return featuredInFlight;
+
+  featuredInFlight = supabase
+    .rpc('get_featured_codes')
+    .then(({ data, error }) => {
+      const rows = !error && Array.isArray(data) ? data : [];
+      if (!error) featuredCache = { data: rows, ts: Date.now() };
+      return rows;
+    })
+    .catch(() => [])
+    .finally(() => { featuredInFlight = null; });
+
+  return featuredInFlight;
 }
 
-// Admin CRUD — direct table access via RLS (admin-only policy in migration 20).
 export async function listCodes() {
   const { data, error } = await supabase
     .from('discount_codes')
@@ -49,6 +71,7 @@ export async function createCode(payload) {
     .select()
     .single();
   if (error) throw error;
+  invalidateFeaturedCodesCache();
   return data;
 }
 
@@ -60,6 +83,7 @@ export async function updateCode(id, payload) {
     .select()
     .single();
   if (error) throw error;
+  invalidateFeaturedCodesCache();
   return data;
 }
 
@@ -69,6 +93,13 @@ export async function setActive(id, active) {
     .update({ active, updated_at: new Date().toISOString() })
     .eq('id', id);
   if (error) throw error;
+  invalidateFeaturedCodesCache();
+}
+
+export async function deleteCode(id) {
+  const { error } = await supabase.from('discount_codes').delete().eq('id', id);
+  if (error) throw error;
+  invalidateFeaturedCodesCache();
 }
 
 function normalizeCode(p) {
@@ -89,9 +120,10 @@ function normalizeCode(p) {
 
 function mapReason(reason) {
   const r = (reason || '').toLowerCase();
+  if (r.includes('rate_limit')) return 'Too many promo checks. Please wait a moment.';
   if (r.includes('discount_min_subtotal')) {
     const min = reason.split(':')[1] || '';
-    return `Minimum order of ${min} required for this code.`;
+    return `Minimum order of ৳${min.trim()} required for this code.`;
   }
   if (r.includes('discount_exhausted'))      return 'This promo code has reached its usage limit.';
   if (r.includes('discount_customer_limit')) return 'You have already used this promo code.';

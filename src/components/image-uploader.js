@@ -1,24 +1,18 @@
 import { uploadProductImage } from '../services/admin-products.js';
+import { escapeHtml } from '../lib/dom.js';
+import { safeImageSrc } from '../lib/safe-url.js';
 import { showToast } from './toast.js';
 
-// Self-contained image input. Two ways to provide an image:
-//   1) Click the dropzone to upload a file (goes to Supabase Storage)
-//   2) Paste a URL — supports external links (no storage involved)
-//
-//   const u = ImageUploader({ initialUrl, label: 'Thumbnail' });
-//   u.el            -> mount this DOM node in the form
-//   u.getValue()    -> current url string ('' if empty)
-//   u.setValue(url) -> programmatic set
-//
-// Pass `upload` to swap the storage target (defaults to product images).
 export function ImageUploader({
   initialUrl = '',
   label = 'Image',
   size = 'md',
   upload = uploadProductImage,
   onChange = null,
+  onRemove = null,
+  allowIco = false,
 } = {}) {
-  let value = initialUrl || '';
+  let value = safeImageSrc(initialUrl || '');
 
   const wrap = document.createElement('div');
   wrap.className = 'space-y-2';
@@ -36,21 +30,17 @@ export function ImageUploader({
   slot.style.maxWidth = size === 'sm' ? '180px' : 'none';
   wrap.appendChild(slot);
 
-  // Hidden file input. Uses sr-only (visually hidden but still in the layout)
-  // because some mobile browsers — notably older Android Chrome — refuse to
-  // open the picker when .click() is invoked on a `display:none` input.
   const fileInput = document.createElement('input');
   fileInput.type = 'file';
-  fileInput.accept = 'image/*';
+  fileInput.accept = allowIco
+    ? 'image/jpeg,image/png,image/webp,image/gif,image/avif,.ico'
+    : 'image/jpeg,image/png,image/webp,image/gif,image/avif';
   fileInput.className = 'sr-only';
   wrap.appendChild(fileInput);
 
-  // URL paste field.
   const urlRow = document.createElement('div');
   urlRow.className = 'flex items-center gap-2';
-  urlRow.innerHTML = `
-    <input data-url type="url" placeholder="…or paste an image URL" class="input text-xs" />
-  `;
+  urlRow.innerHTML = `<input data-url type="url" placeholder="…or paste an https:// image URL" class="input text-xs" />`;
   wrap.appendChild(urlRow);
 
   const urlInput = urlRow.querySelector('[data-url]');
@@ -59,11 +49,11 @@ export function ImageUploader({
     if (value) {
       slot.style.borderStyle = 'solid';
       slot.innerHTML = `
-        <img src="${value}" alt="" class="w-full h-full object-cover" />
+        <img src="${escapeHtml(value)}" alt="" class="w-full h-full object-cover" />
         <div class="absolute inset-x-0 bottom-0 p-2 flex items-center gap-2"
              style="background: linear-gradient(to top, rgb(0 0 0 / 0.55), transparent)">
           <button type="button" data-replace
-                  class="text-xs px-2 py-1 rounded bg-white/90 text-[color:var(--color-text)] hover:bg-white">
+                  class="text-xs px-2 py-1 rounded bg-white/90 text-slate-900 hover:bg-white">
             Replace
           </button>
           <button type="button" data-clear
@@ -75,9 +65,11 @@ export function ImageUploader({
       `;
       slot.querySelector('[data-replace]').addEventListener('click', () => fileInput.click());
       slot.querySelector('[data-clear]').addEventListener('click', () => {
+        const prev = value;
         value = '';
         urlInput.value = '';
         paint();
+        onRemove?.(prev);
         onChange?.(value);
       });
     } else {
@@ -91,7 +83,7 @@ export function ImageUploader({
             <polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>
           </svg>
           <span class="font-medium">Click to upload</span>
-          <span class="text-xs">PNG / JPG / WebP up to a few MB</span>
+          <span class="text-xs">JPG / PNG / WebP up to 5 MB</span>
         </button>
       `;
       slot.querySelector('[data-pick]').addEventListener('click', () => fileInput.click());
@@ -106,21 +98,30 @@ export function ImageUploader({
   });
 
   urlInput.addEventListener('change', () => {
-    const url = urlInput.value.trim();
-    if (url) {
-      value = url;
-      paint();
-      onChange?.(value);
+    const raw = urlInput.value.trim();
+    if (!raw) return;
+    const clean = safeImageSrc(raw);
+    if (!clean) {
+      showToast('Please paste a valid https:// image URL.', { variant: 'error' });
+      urlInput.value = '';
+      return;
     }
+    const prev = value;
+    value = clean;
+    paint();
+    if (prev && prev !== value) onRemove?.(prev);
+    onChange?.(value);
   });
 
   async function doUpload(file) {
+    const prev = value;
     showBusy(true);
     try {
       const { url } = await upload(file);
-      value = url;
+      value = safeImageSrc(url);
       urlInput.value = '';
       paint();
+      if (prev && prev !== value) onRemove?.(prev);
       onChange?.(value);
     } catch (err) {
       showToast(err.message || 'Upload failed', { variant: 'error' });
@@ -146,6 +147,6 @@ export function ImageUploader({
   return {
     el: wrap,
     getValue: () => value,
-    setValue: (v) => { value = v || ''; paint(); },
+    setValue: (v) => { value = safeImageSrc(v || ''); paint(); },
   };
 }

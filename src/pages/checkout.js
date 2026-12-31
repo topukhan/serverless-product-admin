@@ -1,16 +1,19 @@
 import { getCart, clearCart } from '../services/cart.js';
-import { supabase } from '../services/supabase.js';
+import { getProductsByIds, formatPrice, effectivePrice } from '../services/products.js';
 import { placeOrder } from '../services/orders.js';
 import { validateCode } from '../services/discounts.js';
 import { isCustomerLoggedIn, fetchCustomerProfile } from '../services/customer-auth.js';
-import { formatPrice, effectivePrice } from '../services/products.js';
 import { getBranding } from '../services/branding.js';
+import { t, getLang } from '../services/i18n.js';
 import { showToast } from '../components/toast.js';
 import { confirmDialog } from '../components/dialog.js';
 import { escapeHtml } from '../lib/dom.js';
+import { isValidBdPhone, normaliseBdPhone } from '../lib/bd-phone.js';
 import { pushRecentOrder } from '../lib/recent-orders.js';
+import { userFriendlyError } from '../lib/error-service.js';
 import { navigate } from '../services/router.js';
 import { track, flushAnalytics } from '../services/analytics.js';
+import { trackPixel } from '../integrations/pixel.js';
 
 const CUSTOMER_KEY = 'checkout_customer_v1';
 
@@ -23,13 +26,9 @@ function loadSavedCustomer() {
     return parsed;
   } catch { return null; }
 }
-
 function saveCustomer({ name, phone, address }) {
-  try {
-    localStorage.setItem(CUSTOMER_KEY, JSON.stringify({ name, phone, address }));
-  } catch {}
+  try { localStorage.setItem(CUSTOMER_KEY, JSON.stringify({ name, phone, address })); } catch {}
 }
-
 function clearSavedCustomer() {
   try { localStorage.removeItem(CUSTOMER_KEY); } catch {}
 }
@@ -40,33 +39,38 @@ export async function CheckoutPage() {
 
   const cart = getCart();
   if (cart.length === 0) {
-    root.innerHTML = `
-      <div class="text-center py-20">
-        <h1 class="text-2xl font-bold tracking-tight">Your cart is empty</h1>
-        <p class="muted mt-2">Add something before checking out.</p>
-        <a href="#/products" class="btn btn-primary mt-6">Browse products</a>
-      </div>
-    `;
+    root.innerHTML = emptyCartHtml();
     return root;
   }
 
-  // Hydrate cart with product data.
-  const ids = cart.map((c) => c.productId);
-  const { data: products, error } = await supabase
-    .from('products')
-    .select('id, name, price, discount_price, image_url, stock')
-    .in('id', ids);
-  if (error) {
+  let products;
+  try {
+    products = await getProductsByIds(cart.map((c) => c.productId));
+  } catch (error) {
     root.innerHTML = `
-      <div class="p-6 rounded-lg" style="background:#fef2f2;color:#991b1b">
-        Failed to load cart: ${escapeHtml(error.message)}
+      <div class="card p-8 text-center max-w-md mx-auto">
+        <p class="font-semibold">Unable to load checkout</p>
+        <p class="text-sm muted mt-1">${escapeHtml(userFriendlyError(error, { context: 'checkout', lang: getLang() }))}</p>
+        <button type="button" data-retry class="btn btn-primary mt-5">${escapeHtml(t('tryAgain'))}</button>
       </div>`;
+    root.querySelector('[data-retry]').addEventListener('click', () => location.reload());
     return root;
   }
 
   const byId = new Map(products.map((p) => [p.id, p]));
   const items = cart.filter((c) => byId.has(c.productId));
+  if (items.length === 0) {
+    clearCart();
+    root.innerHTML = emptyCartHtml();
+    return root;
+  }
+
   const subtotal = items.reduce((s, it) => s + effectivePrice(byId.get(it.productId)) * it.qty, 0);
+  trackPixel('InitiateCheckout', {
+    content_ids: items.map((i) => i.productId),
+    value: subtotal,
+    currency: 'BDT',
+  });
 
   const brand = getBranding();
   const zoneFee = {
@@ -74,15 +78,20 @@ export async function CheckoutPage() {
     outside_dhaka: Number(brand.delivery_charge_outside_dhaka || 0),
   };
   const zoneLabel = {
-    inside_dhaka:  brand.delivery_label_inside_dhaka  || 'Inside Dhaka',
-    outside_dhaka: brand.delivery_label_outside_dhaka || 'Outside Dhaka',
+    inside_dhaka:  brand.delivery_label_inside_dhaka  || t('insideDhaka'),
+    outside_dhaka: brand.delivery_label_outside_dhaka || t('outsideDhaka'),
   };
-  let zone = 'inside_dhaka'; // default selection
+  const manualPay = brand.manual_payment_config || {};
+  const hasManualPay = Boolean(manualPay.enabled && (manualPay.bkash || manualPay.nagad || manualPay.rocket));
+
+  let zone = 'inside_dhaka';
+  let paymentMethod = 'cod';
+  let idempotencyKey = crypto?.randomUUID?.() || `chk-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
   root.innerHTML = `
     <header class="mb-8">
-      <h1 class="text-3xl sm:text-4xl font-bold tracking-tight">Checkout</h1>
-      <p class="muted mt-1 text-sm">Cash on delivery — pay when your order arrives.</p>
+      <h1 class="text-3xl sm:text-4xl font-bold tracking-tight">${escapeHtml(t('checkout'))}</h1>
+      <p class="muted mt-1 text-sm">${escapeHtml(t('codSubtext'))}</p>
     </header>
 
     <div class="grid lg:grid-cols-[1fr_360px] gap-8 items-start">
@@ -95,17 +104,15 @@ export async function CheckoutPage() {
           <p data-err-name class="text-xs mt-1 hidden" style="color:#b91c1c"></p>
         </div>
         <div>
-          <label class="label" for="c-phone">Phone <span style="color:#b91c1c">*</span></label>
-          <input id="c-phone" data-phone class="input" maxlength="15" required
-                 inputmode="numeric" pattern="[0-9]*" autocomplete="tel"
-                 placeholder="01XXXXXXXXX" />
+          <label class="label" for="c-phone">${escapeHtml(t('phoneLabel'))} <span style="color:#b91c1c">*</span></label>
+          <input id="c-phone" data-phone class="input" maxlength="16" required
+                 inputmode="tel" autocomplete="tel" placeholder="01XXXXXXXXX" />
           <p data-err-phone class="text-xs mt-1 hidden" style="color:#b91c1c"></p>
         </div>
         <div>
           <label class="label" for="c-address">Address <span style="color:#b91c1c">*</span></label>
           <textarea id="c-address" data-address class="input" rows="3" required
-                    autocomplete="street-address"
-                    placeholder="House, road, area, district"></textarea>
+                    autocomplete="street-address" placeholder="House, road, area, district"></textarea>
           <p data-err-address class="text-xs mt-1 hidden" style="color:#b91c1c"></p>
         </div>
 
@@ -117,6 +124,40 @@ export async function CheckoutPage() {
           </div>
         </div>
 
+        ${hasManualPay ? `
+          <div class="pt-2 border-t space-y-3" style="border-color:var(--color-border)">
+            <span class="label">${escapeHtml(t('paymentMethod'))}</span>
+            <div class="space-y-2 text-sm" data-pay-methods>
+              <label class="flex items-center gap-2.5 p-3 rounded-md cursor-pointer" style="border:1px solid var(--color-border)">
+                <input type="radio" name="pay_method" value="cod" checked />
+                <span>${escapeHtml(t('codOption'))}</span>
+              </label>
+              ${manualPay.bkash ? `<label class="flex items-center gap-2.5 p-3 rounded-md cursor-pointer" style="border:1px solid var(--color-border)"><input type="radio" name="pay_method" value="bkash_manual" /><span>bKash — <strong class="font-mono">${escapeHtml(manualPay.bkash)}</strong></span></label>` : ''}
+              ${manualPay.nagad ? `<label class="flex items-center gap-2.5 p-3 rounded-md cursor-pointer" style="border:1px solid var(--color-border)"><input type="radio" name="pay_method" value="nagad_manual" /><span>Nagad — <strong class="font-mono">${escapeHtml(manualPay.nagad)}</strong></span></label>` : ''}
+              ${manualPay.rocket ? `<label class="flex items-center gap-2.5 p-3 rounded-md cursor-pointer" style="border:1px solid var(--color-border)"><input type="radio" name="pay_method" value="rocket_manual" /><span>Rocket — <strong class="font-mono">${escapeHtml(manualPay.rocket)}</strong></span></label>` : ''}
+            </div>
+            <div data-manual-fields class="hidden p-4 rounded-lg space-y-3" style="background:var(--color-bg);border:1px solid var(--color-border)">
+              ${manualPay.instruction ? `<p class="text-xs muted">${escapeHtml(manualPay.instruction)}</p>` : ''}
+              <div class="grid sm:grid-cols-2 gap-3">
+                <div>
+                  <label class="label" for="c-pay-sender">${escapeHtml(t('senderPhone'))} *</label>
+                  <input id="c-pay-sender" data-pay-sender class="input" maxlength="16" placeholder="01XXXXXXXXX" />
+                </div>
+                <div>
+                  <label class="label" for="c-pay-amt">${escapeHtml(t('advanceAmount'))} *</label>
+                  <input id="c-pay-amt" data-pay-amt type="number" min="1" step="1" class="input" placeholder="e.g. 100" />
+                </div>
+              </div>
+              <div>
+                <label class="label" for="c-pay-trx">${escapeHtml(t('trxId'))} *</label>
+                <input id="c-pay-trx" data-pay-trx class="input font-mono uppercase" maxlength="64" placeholder="e.g. BKH9X2A1LP" />
+              </div>
+              <p class="text-xs muted">${escapeHtml(t('verifyPendingNote'))}</p>
+              <p data-err-payment class="text-xs hidden" style="color:#b91c1c"></p>
+            </div>
+          </div>
+        ` : ''}
+
         <div>
           <label class="label" for="c-note">Note (optional)</label>
           <textarea id="c-note" data-note class="input" rows="2" maxlength="500"
@@ -124,9 +165,7 @@ export async function CheckoutPage() {
         </div>
 
         <div class="pt-2 flex justify-end">
-          <button data-submit type="submit" class="btn btn-primary">
-            Place order
-          </button>
+          <button data-submit type="submit" class="btn btn-primary">${escapeHtml(t('placeOrder'))}</button>
         </div>
       </form>
 
@@ -142,35 +181,31 @@ export async function CheckoutPage() {
           }).join('')}
         </ul>
         <div class="mt-4 pt-4 border-t" style="border-color:var(--color-border)">
-          <label class="label" for="c-promo">Promo code</label>
+          <label class="label" for="c-promo">${escapeHtml(t('promoCode'))}</label>
           <div class="flex gap-2">
-            <input id="c-promo" data-promo class="input" maxlength="40"
-                   placeholder="Enter code" autocomplete="off" />
-            <button type="button" data-promo-apply class="btn btn-outline shrink-0">Apply</button>
+            <input id="c-promo" data-promo class="input" maxlength="40" placeholder="Enter code" autocomplete="off" />
+            <button type="button" data-promo-apply class="btn btn-ghost shrink-0">${escapeHtml(t('apply'))}</button>
           </div>
           <p data-promo-msg class="text-xs mt-1 hidden"></p>
         </div>
         <dl class="mt-4 pt-4 border-t space-y-2 text-sm" style="border-color:var(--color-border)">
-          <div class="flex justify-between"><dt class="muted">Subtotal</dt><dd>${formatPrice(subtotal)}</dd></div>
+          <div class="flex justify-between"><dt class="muted">${escapeHtml(t('subtotal'))}</dt><dd>${formatPrice(subtotal)}</dd></div>
           <div class="flex justify-between hidden" data-discount-row>
-            <dt class="muted">Discount<span data-discount-code></span>
+            <dt class="muted">${escapeHtml(t('discount'))}<span data-discount-code></span>
               <button type="button" data-promo-remove class="ml-1 text-xs underline" style="color:var(--color-primary)">remove</button>
             </dt>
             <dd>− <span data-discount-amt>0</span></dd>
           </div>
-          <div class="flex justify-between"><dt class="muted">Delivery (<span data-zone-label>${escapeHtml(zoneLabel.inside_dhaka)}</span>)</dt>
+          <div class="flex justify-between"><dt class="muted">${escapeHtml(t('delivery'))} (<span data-zone-label>${escapeHtml(zoneLabel.inside_dhaka)}</span>)</dt>
             <dd data-charge-amt>${formatPrice(zoneFee.inside_dhaka)}</dd></div>
         </dl>
-        <div class="mt-4 pt-4 border-t flex justify-between items-baseline divider"
-             style="border-color:var(--color-border)">
-          <span class="font-semibold">Total</span>
+        <div class="mt-4 pt-4 border-t flex justify-between items-baseline divider" style="border-color:var(--color-border)">
+          <span class="font-semibold">${escapeHtml(t('total'))}</span>
           <span class="text-xl font-semibold" style="color:var(--color-primary)" data-total>
             ${formatPrice(subtotal + zoneFee.inside_dhaka)}
           </span>
         </div>
-        <a href="#/cart" class="block text-center text-xs muted hover:underline mt-4">
-          ← Back to cart
-        </a>
+        <a href="/cart" class="block text-center text-xs muted hover:underline mt-4">← Back to cart</a>
       </aside>
     </div>
   `;
@@ -181,66 +216,24 @@ export async function CheckoutPage() {
   const addrEl  = root.querySelector('[data-address]');
   const noteEl  = root.querySelector('[data-note]');
   const submitBtn = root.querySelector('[data-submit]');
-  // Strip any non-digit input as the user types (paste, autocomplete, etc).
-  phoneEl.addEventListener('input', () => {
-    const cleaned = phoneEl.value.replace(/\D/g, '');
-    if (cleaned !== phoneEl.value) phoneEl.value = cleaned;
-  });
 
-  // Logged-in customers: pre-fill from their saved profile and skip the
-  // "use device-saved details" prompt entirely. The profile is the source of
-  // truth for these fields when the visitor has an account.
-  let prefilledFromProfile = false;
-  if (isCustomerLoggedIn()) {
-    try {
-      const prof = await fetchCustomerProfile();
-      if (prof) {
-        if (prof.full_name) nameEl.value  = prof.full_name;
-        if (prof.phone)     phoneEl.value = prof.phone.replace(/\D/g, '');
-        if (prof.address)   addrEl.value  = prof.address;
-        if (prof.delivery_zone && (prof.delivery_zone === 'inside_dhaka' || prof.delivery_zone === 'outside_dhaka')) {
-          // Defer applying the zone to after the picker is wired up below.
-          setTimeout(() => { zone = prof.delivery_zone; paintZones(); }, 0);
-        }
-        prefilledFromProfile = true;
-      }
-    } catch { /* non-fatal — fall back to localStorage */ }
-  }
-
-  if (!prefilledFromProfile) {
-    const saved = loadSavedCustomer();
-    if (saved) {
-      setTimeout(async () => {
-        const ok = await confirmDialog({
-          title: 'Use saved details?',
-          message: `We found delivery info from a previous order on this device — ${saved.name}, ${saved.phone}. Want to fill it in?`,
-          confirmText: 'Yes, use these',
-          cancelText: 'No, I\'ll type',
-        });
-        if (ok) {
-          nameEl.value  = saved.name;
-          phoneEl.value = saved.phone.replace(/\D/g, '');
-          addrEl.value  = saved.address;
-        } else {
-          clearSavedCustomer();
-        }
-      }, 60);
-    }
-  }
-
-  const zonesEl = root.querySelector('[data-zones]');
-  const zoneLabelEl = root.querySelector('[data-zone-label]');
-  const chargeAmtEl = root.querySelector('[data-charge-amt]');
-  const totalEl = root.querySelector('[data-total]');
-  const promoInput   = root.querySelector('[data-promo]');
+  const zonesEl       = root.querySelector('[data-zones]');
+  const zoneLabelEl   = root.querySelector('[data-zone-label]');
+  const chargeAmtEl   = root.querySelector('[data-charge-amt]');
+  const totalEl       = root.querySelector('[data-total]');
+  const promoInput    = root.querySelector('[data-promo]');
   const promoApplyBtn = root.querySelector('[data-promo-apply]');
   const promoRemoveBtn = root.querySelector('[data-promo-remove]');
-  const promoMsgEl   = root.querySelector('[data-promo-msg]');
-  const discountRow  = root.querySelector('[data-discount-row]');
-  const discountAmt  = root.querySelector('[data-discount-amt]');
-  const discountCode = root.querySelector('[data-discount-code]');
+  const promoMsgEl    = root.querySelector('[data-promo-msg]');
+  const discountRow   = root.querySelector('[data-discount-row]');
+  const discountAmt   = root.querySelector('[data-discount-amt]');
+  const discountCode  = root.querySelector('[data-discount-code]');
+  const manualFields  = root.querySelector('[data-manual-fields]');
+  const paySenderEl   = root.querySelector('[data-pay-sender]');
+  const payAmtEl      = root.querySelector('[data-pay-amt]');
+  const payTrxEl      = root.querySelector('[data-pay-trx]');
 
-  let promo = null; // { code, discount }
+  let promo = null;
 
   function paintTotals() {
     zonesEl.querySelectorAll('[data-zone]').forEach((el) => {
@@ -262,13 +255,64 @@ export async function CheckoutPage() {
     }
     totalEl.textContent = formatPrice(Math.max(0, subtotal + zoneFee[zone] - discount));
   }
+
   zonesEl.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-zone]');
     if (!btn) return;
     zone = btn.dataset.zone;
     paintTotals();
   });
+
+  root.querySelectorAll('input[name="pay_method"]').forEach((radio) => {
+    radio.addEventListener('change', () => {
+      paymentMethod = radio.value;
+      if (manualFields) {
+        manualFields.classList.toggle('hidden', paymentMethod === 'cod');
+      }
+    });
+  });
+
   paintTotals();
+
+  // Fix: was calling undefined `paintZones()` — now calls `paintTotals()` cleanly!
+  let prefilledFromProfile = false;
+  if (isCustomerLoggedIn()) {
+    try {
+      const prof = await fetchCustomerProfile();
+      if (prof) {
+        if (prof.full_name) nameEl.value = prof.full_name;
+        if (prof.phone)     phoneEl.value = normaliseBdPhone(prof.phone);
+        if (prof.address)   addrEl.value = prof.address;
+        if (prof.delivery_zone === 'inside_dhaka' || prof.delivery_zone === 'outside_dhaka') {
+          zone = prof.delivery_zone;
+          paintTotals();
+        }
+        prefilledFromProfile = true;
+      }
+    } catch {}
+  }
+
+  if (!prefilledFromProfile) {
+    const saved = loadSavedCustomer();
+    if (saved) {
+      setTimeout(async () => {
+        if (!root.isConnected) return;
+        const ok = await confirmDialog({
+          title: 'Use saved details?',
+          message: `We found delivery info from a previous order — ${saved.name}, ${saved.phone}. Fill it in?`,
+          confirmText: 'Yes, use these',
+          cancelText: 'No, I’ll type',
+        });
+        if (ok) {
+          nameEl.value = saved.name;
+          phoneEl.value = normaliseBdPhone(saved.phone);
+          addrEl.value = saved.address;
+        } else {
+          clearSavedCustomer();
+        }
+      }, 60);
+    }
+  }
 
   function setPromoMsg(text, ok) {
     if (!text) {
@@ -298,7 +342,7 @@ export async function CheckoutPage() {
       }
     } finally {
       promoApplyBtn.disabled = false;
-      promoApplyBtn.textContent = 'Apply';
+      promoApplyBtn.textContent = t('apply');
       paintTotals();
     }
   });
@@ -313,6 +357,7 @@ export async function CheckoutPage() {
 
   function showError(field, msg) {
     const el = root.querySelector(`[data-err-${field}]`);
+    if (!el) return;
     if (msg) {
       el.textContent = msg;
       el.classList.remove('hidden');
@@ -324,23 +369,37 @@ export async function CheckoutPage() {
 
   function validate() {
     let ok = true;
-    showError('name', null);
-    showError('phone', null);
-    showError('address', null);
+    ['name', 'phone', 'address', 'payment'].forEach((f) => showError(f, null));
+
     if (nameEl.value.trim().length < 2) {
       showError('name', 'Please enter your full name.');
       ok = false;
     }
-    // Bangladesh-style phones are typically 11 digits (017XXXXXXXX). Be lenient
-    // about formatting (spaces, +880) but require at least 7 digits overall.
-    const phoneDigits = phoneEl.value.replace(/\D/g, '');
-    if (phoneDigits.length < 7) {
-      showError('phone', 'Please enter a valid phone number.');
+    const normPhone = normaliseBdPhone(phoneEl.value);
+    if (!isValidBdPhone(normPhone, { strictBd: false })) {
+      showError('phone', 'Please enter a valid 11-digit mobile number (e.g. 017XXXXXXXX).');
       ok = false;
+    } else {
+      phoneEl.value = normPhone;
     }
     if (addrEl.value.trim().length < 5) {
       showError('address', 'Please enter your full delivery address.');
       ok = false;
+    }
+    if (paymentMethod !== 'cod') {
+      const sender = normaliseBdPhone(paySenderEl?.value || '');
+      const trx = (payTrxEl?.value || '').trim();
+      const amt = Number(payAmtEl?.value || 0);
+      if (!isValidBdPhone(sender, { strictBd: false })) {
+        showError('payment', 'Please enter the sender mobile number (11 digits).');
+        ok = false;
+      } else if (trx.length < 4) {
+        showError('payment', 'Please enter the Transaction ID (TrxID).');
+        ok = false;
+      } else if (!(amt > 0)) {
+        showError('payment', 'Please enter the amount sent.');
+        ok = false;
+      }
     }
     return ok;
   }
@@ -350,7 +409,7 @@ export async function CheckoutPage() {
     if (!validate()) return;
 
     submitBtn.disabled = true;
-    submitBtn.textContent = 'Placing order…';
+    submitBtn.textContent = t('placingOrder');
     try {
       const result = await placeOrder(
         {
@@ -360,49 +419,74 @@ export async function CheckoutPage() {
           note: noteEl.value,
           deliveryZone: zone,
           discountCode: promo?.code || null,
+          paymentMethod,
+          paymentSender: paymentMethod !== 'cod' ? normaliseBdPhone(paySenderEl?.value) : null,
+          paymentTrxId:  paymentMethod !== 'cod' ? (payTrxEl?.value || '').trim().toUpperCase() : null,
+          advanceAmount: paymentMethod !== 'cod' ? Number(payAmtEl?.value || 0) : 0,
         },
-        items.map((it) => ({ productId: it.productId, qty: it.qty }))
+        items.map((it) => ({ productId: it.productId, qty: it.qty })),
+        { idempotencyKey }
       );
       saveCustomer({
         name: nameEl.value.trim(),
-        phone: phoneEl.value.trim(),
+        phone: normaliseBdPhone(phoneEl.value),
         address: addrEl.value.trim(),
       });
-      pushRecentOrder(result.order_number);
+      pushRecentOrder({
+        orderNumber: result.order_number,
+        trackingToken: result.tracking_token,
+        totalAmount: result.total_amount,
+      });
       track('order_placed', {
-        meta: {
-          order_number: result.order_number,
-          total: result.total_amount ?? null,
-          items: items.length,
-        },
+        meta: { order_number: result.order_number, total: result.total_amount ?? null, items: items.length },
+      });
+      trackPixel('Purchase', {
+        value: result.total_amount ?? subtotal,
+        currency: 'BDT',
+        content_ids: items.map((i) => i.productId),
       });
       flushAnalytics();
       clearCart();
-      navigate(`/order/${result.order_number}?fresh=1`);
+      const qs = result.tracking_token
+        ? `?t=${encodeURIComponent(result.tracking_token)}&fresh=1`
+        : '?fresh=1';
+      navigate(`/order/${encodeURIComponent(result.order_number)}${qs}`);
     } catch (err) {
       showToast(err.message || 'Could not place order', { variant: 'error' });
-      // Re-validate to surface server-side validation errors inline.
       if (err.code === 'phone') showError('phone', err.message);
       if (err.code === 'name') showError('name', err.message);
       if (err.code === 'address') showError('address', err.message);
+      if (err.code === 'payment') showError('payment', err.message);
       if (err.code === 'discount') {
-        // Code became invalid between apply and submit (e.g., usage cap hit). Reset and let user retry.
         promo = null;
         promoInput.disabled = false;
         setPromoMsg(err.message, false);
         paintTotals();
       }
+      // Keep the SAME idempotencyKey on network errors so retry is safe; refresh on validation errors.
+      if (err.code !== 'network') {
+        idempotencyKey = crypto?.randomUUID?.() || `chk-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      }
       submitBtn.disabled = false;
-      submitBtn.textContent = 'Place order';
+      submitBtn.textContent = t('placeOrder');
     }
   });
 
   return root;
 }
 
+function emptyCartHtml() {
+  return `
+    <div class="text-center py-20">
+      <h1 class="text-2xl font-bold tracking-tight">Your cart is empty</h1>
+      <p class="muted mt-2">Add something before checking out.</p>
+      <a href="/products" class="btn btn-primary mt-6">${escapeHtml(t('browseAll'))}</a>
+    </div>`;
+}
+
 function zoneOption(value, label, fee, defaultActive) {
   return `
-    <button type="button" data-zone="${value}"
+    <button type="button" data-zone="${escapeHtml(value)}"
             class="text-left p-3 rounded-md transition flex items-start gap-3"
             style="border:1px solid ${defaultActive ? 'var(--color-primary)' : 'var(--color-border)'};
                    background:${defaultActive ? 'var(--color-primary-soft)' : 'var(--color-surface)'}">
@@ -410,8 +494,8 @@ function zoneOption(value, label, fee, defaultActive) {
             style="border:2px solid ${defaultActive ? 'var(--color-primary)' : 'var(--color-border)'};
                    background:${defaultActive ? 'var(--color-primary)' : 'transparent'}"></span>
       <span class="flex-1 min-w-0">
-        <span class="block text-sm font-medium">${label}</span>
-        <span class="block text-xs muted mt-0.5">৳${Number(fee).toLocaleString('en-US')}</span>
+        <span class="block text-sm font-medium">${escapeHtml(label)}</span>
+        <span class="block text-xs muted mt-0.5">${formatPrice(fee)}</span>
       </span>
     </button>
   `;
